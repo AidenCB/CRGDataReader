@@ -1,0 +1,15 @@
+{
+  "package": "crg_climate",
+  "files": [
+    "__init__.py",
+    "_util.py",
+    "indices.py",
+    "noaa.py",
+    "quality.py",
+    "spectral.py",
+    "trends.py",
+    "wavelet.py",
+    "worker_api.py"
+  ],
+  "version": "6faccb694b74"
+}
