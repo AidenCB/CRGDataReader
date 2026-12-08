@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .streamlit/secrets.toml
+node_modules/
+dist/
+python/.venv/
+.pytest_cache/
+# Generated from python/crg_climate/ by the Vite build (single source of truth)
+public/python/

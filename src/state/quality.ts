@@ -1,0 +1,79 @@
+import { createContext, useContext, useMemo } from 'react';
+import type { Homogeneity, QualityResult, UnitSystem } from '../types';
+import type { StationMeta } from './store';
+import { scopeKey, useAnalyses, type AnalysisRequest, type AnalysisState } from './useAnalysis';
+
+export const HOMOG_VARIABLES = ['TMIN', 'TMAX', 'PRCP'] as const;
+
+export function dailyStations(stations: StationMeta[]): StationMeta[] {
+  return stations.filter((s) => s.kind !== 'annual_series');
+}
+
+export function revisions(stations: StationMeta[]): string {
+  return stations.map((s) => `${s.id}@${s.revision}`).join(',');
+}
+
+export function qualityRequest(
+  st: StationMeta,
+  all: StationMeta[],
+  yearStart: number,
+  yearEnd: number,
+  units: UnitSystem,
+): AnalysisRequest {
+  const annual = st.kind === 'annual_series';
+  const refs = annual ? [] : dailyStations(all).filter((s) => s.id !== st.id);
+  const payload = {
+    station_id: st.id,
+    year_start: yearStart,
+    year_end: yearEnd,
+    display_units: units,
+    homogeneity_variables: annual ? ['series'] : [...HOMOG_VARIABLES],
+    reference_station_ids: refs.map((r) => r.id),
+  };
+  return {
+    fn: 'api_quality',
+    payload,
+    scope: scopeKey('api_quality', { st: revisions([st]), refs: revisions(refs), yearStart, yearEnd, units }),
+  };
+}
+
+export interface QualityAll {
+  byStation: Record<string, AnalysisState<QualityResult>>;
+  /** Variables with a detected shift in the active year range, per station. */
+  shifted: Record<string, string[]>;
+}
+
+export const QualityContext = createContext<QualityAll>({ byStation: {}, shifted: {} });
+
+export function useQualityAll(stations: StationMeta[], yearStart: number, yearEnd: number, units: UnitSystem): QualityAll {
+  const requests = stations.map((s) => qualityRequest(s, stations, yearStart, yearEnd, units));
+  const results = useAnalyses<QualityResult>(requests);
+  const key = results.map((r, i) => `${requests[i].scope}:${r.data ? 1 : 0}:${r.stale ? 1 : 0}`).join('|');
+  return useMemo(() => {
+    const byStation: Record<string, AnalysisState<QualityResult>> = {};
+    const shifted: Record<string, string[]> = {};
+    stations.forEach((s, i) => {
+      const r = results[i];
+      byStation[s.id] = r;
+      if (r.data && !r.stale) {
+        const vars = Object.entries(r.data.homogeneity_by_variable ?? {})
+          .filter(([, v]) => v.homogeneity?.shift_detected)
+          .map(([k, v]) => (k === 'series' ? v.series?.label ?? 'series' : k));
+        if (vars.length) shifted[s.id] = vars;
+      }
+    });
+    return { byStation, shifted };
+  }, [key]);
+}
+
+export function useQuality(): QualityAll {
+  return useContext(QualityContext);
+}
+
+/** The detected break (if any) affecting a variable at a station. */
+export function shiftFor(q: QualityAll, stationId: string, variable: string): Homogeneity | null {
+  const d = q.byStation[stationId]?.data;
+  if (!d) return null;
+  const h = d.homogeneity_by_variable?.[variable]?.homogeneity ?? d.homogeneity_by_variable?.series?.homogeneity;
+  return h?.shift_detected ? h : null;
+}

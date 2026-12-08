@@ -1,57 +1,63 @@
-# DataReader Web App
-Created by: Aiden Cabrera  
-Purpose: To Streamline CSV data analysis for the Ramapo Climate Research Group
+# DataReader Web
+
+Created by Aiden Cabrera for the Ramapo Climate Research Group.
 
 ## Overview
-The DataReader Web App is a Streamlit tool for cleaning, editing, analyzing, visualizing, and exporting tabular data. It remains a general CSV, Excel, and TXT reader, with a default NOAA daily climate preset for common research workflows used by the Ramapo Climate Research Group.
+
+DataReader Web is a NOAA-first climate data reader and researcher web application built with **React + TypeScript + Vite** and a standalone **Python (`numpy` + `scipy`)** scientific engine (`python/crg_climate/`) that runs directly in the browser via **Pyodide** — deployable statically on GitHub Pages with no backend server.
 
 ## Features
-### Data Upload
-- Supports `.csv`, `.xlsx`, `.xls`, and `.txt` files.
-- Includes a NOAA daily climate preset and a generic data preset.
-- Supports comma, tab, whitespace, semicolon, exact-space, and custom separators.
-- Automatically detects headers when present and creates default column names when headers are missing.
 
-### Cleaning & Preprocessing
-- Converts numeric columns stored as strings to numeric types.
-- Converts likely date columns automatically, with NOAA-safe defaults for climate datasets.
-- Handles common missing-value markers and NOAA measurement placeholders.
-- Preserves text fields for categorical analysis instead of aggressively normalizing casing.
+- **NOAA-First Multi-Station Import**
+  - Opens NOAA GHCN-Daily CSVs (auto-splitting multi-station exports, repairing shifted rows, preserving valid negative temperatures like `-9`, and inferring source units), plus Excel (`.xlsx`/`.xls`) and pre-computed annual `.txt` series / generic tables with column mapping.
+  - Inline station renaming and built-in Tri-State sample data.
+- **Data & Quality**
+  - Per-variable yearly coverage (`TMAX`, `TMIN`, `PRCP`, `SNOW`, `SNWD`, `TAVG`) with `>= 80%` valid-day exclusion and partial boundary-year handling.
+  - Homogeneity / changepoint detection (**Pettitt** and **SNHT**, with pairwise relative consensus when multiple stations are loaded) and 1-click post-break year filtering.
+- **Virtualized 2D Spreadsheet**
+  - Handles 30,000+ daily rows with sticky column headers (source CSV units) and row-number gutter.
+  - Click-drag & Shift+Arrow rectangular range selection, cell fill-color highlighting, active-cell value bar, keyboard navigation, rectangular TSV copy/paste, column resizing, column header popover (rename, type override, typed sort, move, delete with index-dependency warning), row insert/delete, search & filters (`All`, `Missing`, `Repaired / Edited`, `Highlighted`), full Undo/Redo, live selection `Count / Sum / Avg`, and CSV export.
+- **Climate Trends**
+  - Pre-filled, customizable climate indices: **Hot Days** (`TMAX > 95th percentile`), **Cold Days** (`TMIN < 5th percentile`), **Annual Precipitation**, **Heavy Rain Days** (`> 1 in`), and **5-Day Storms** (`> 3 in`).
+  - Linear regression + T-test, Mann-Kendall (+ Hamed-Rao autocorrelation check) & Theil-Sen slope (`**`, `*`, `†`, `ns`), linear detrending (dedicated 0-centered residuals panel), Gaussian low-pass filter, multi-station `Compare All`, CSV/PNG export, and direct handoff to Cycles.
+- **Cycles (MESA & Wavelet)**
+  - **Maximum Entropy Spectral Analysis (MESA / Burg)** with automatic FPE/AIC AR order selection, 95% AR(1) red-noise significance reference, and multi-station overlay.
+  - **Morlet Continuous Wavelet Transform (CWT)** (Torrence & Compo) with Viridis power scale, 95% significance contours, Cone of Influence, and Global Wavelet Power.
+  - Exportable annual/residual `.txt` series and PNG figures.
 
-### Data Exploration
-- Numeric statistics: count, mean, standard deviation, min/max rows, and percentiles.
-- Categorical statistics: unique counts and value frequencies.
-- Data type tools for converting columns to date, float, integer, or string.
+## Local Development
 
-### Editing Data
-- Rename or delete columns.
-- Delete rows manually or by numeric condition.
-- Drop duplicates by selected columns.
-- Sort by column.
-- Extract components of datetime columns.
-
-### Visualization
-- Embedded Continuous Wavelet Transform analysis with editable title and advanced settings.
-- PNG download for generated wavelet graphs.
-
-### Export
-- Download the cleaned and edited working dataset as CSV.
-
-Make edits and download the resulting CSV.
-
-## Usage
-Run the app locally:
+### Frontend + Pyodide App
 
 ```bash
-streamlit run DataReaderWeb.py
+npm install
+npm run dev
 ```
 
-Upload a dataset, choose the appropriate preset, edit or filter the working copy, then export the resulting CSV.
+Build for production:
 
-## Notes
-All transformations are applied to a working copy; the original upload remains intact.
-The download feature uses a browser-based save dialog, ensuring users can save locally without needing access to the server filesystem.
+```bash
+npm run build
+npm run preview
+```
+
+### Python Scientific Engine & Tests
+
+The climate math lives in `python/crg_climate/` (standard library + `numpy` + `scipy` only) and can be used or tested directly in local Python:
+
+```bash
+cd python
+.venv/bin/python -m pytest tests/test_climate_engine.py
+```
+
+## GitHub Pages Deployment
+
+A workflow is included at `.github/workflows/deploy.yml` (runs Python tests, builds `dist/` with relative `./` paths, and deploys to GitHub Pages). In your repository settings, set **Settings → Pages → Source** to **GitHub Actions**.
+
+## Legacy Files
+
+The previous Streamlit app (`DataReaderWeb.py`) and original CLI/wavelet scripts (`legacy/`) are preserved in the repository for reference.
 
 ## License
 
-This project is licensed under the MIT License. You are free to use, modify, and distribute the code as long as proper credit is given. See **LICENSE**.
+MIT License. See **LICENSE**.

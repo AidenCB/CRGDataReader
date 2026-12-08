@@ -1,0 +1,128 @@
+/// <reference lib="webworker" />
+// Module Web Worker hosting the Python climate engine (python/crg_climate)
+// on Pyodide. Requests are processed one at a time, in order; a request that
+// is cancelled before it starts is skipped.
+
+import type { BootStage, FromWorker, ToWorker } from './protocol';
+
+const PYODIDE_VERSION = '0.27.4';
+const PYODIDE_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
+const PY_HOME = '/home/pyodide';
+
+interface PyProxyFn {
+  (payload: string): string;
+}
+
+interface PyodideApi {
+  loadPackage(names: string[], options?: { messageCallback?: (msg: string) => void }): Promise<void>;
+  runPython(code: string): unknown;
+  pyimport(name: string): Record<string, PyProxyFn>;
+  FS: {
+    mkdirTree(path: string): void;
+    writeFile(path: string, data: string): void;
+  };
+}
+
+declare const self: DedicatedWorkerGlobalScope;
+
+type Job = Extract<ToWorker, { type: 'call' }>;
+
+const queue: Job[] = [];
+const cancelled = new Set<number>();
+let api: Record<string, PyProxyFn> | null = null;
+let draining = false;
+
+function post(msg: FromWorker): void {
+  self.postMessage(msg);
+}
+
+function stage(s: BootStage): void {
+  post({ type: 'stage', stage: s });
+}
+
+async function boot(pythonBase: string): Promise<void> {
+  try {
+    stage('runtime');
+    const mod = (await import(/* @vite-ignore */ `${PYODIDE_BASE}pyodide.mjs`)) as {
+      loadPyodide: (opts: { indexURL: string }) => Promise<PyodideApi>;
+    };
+    const pyodide = await mod.loadPyodide({ indexURL: PYODIDE_BASE });
+
+    stage('packages');
+    await pyodide.loadPackage(['numpy', 'scipy'], { messageCallback: () => undefined });
+
+    stage('modules');
+    const base = pythonBase.endsWith('/') ? pythonBase : `${pythonBase}/`;
+    const manifestRes = await fetch(`${base}manifest.json`, { cache: 'no-cache' });
+    if (!manifestRes.ok) throw new Error(`Could not load the analysis modules (${manifestRes.status}).`);
+    const manifest = (await manifestRes.json()) as { files: string[]; version: string };
+    pyodide.FS.mkdirTree(`${PY_HOME}/crg_climate`);
+    await Promise.all(
+      manifest.files.map(async (file) => {
+        const res = await fetch(`${base}${file}?v=${manifest.version}`);
+        if (!res.ok) throw new Error(`Could not load ${file} (${res.status}).`);
+        pyodide.FS.writeFile(`${PY_HOME}/crg_climate/${file}`, await res.text());
+      }),
+    );
+    pyodide.runPython(`import sys\nif "${PY_HOME}" not in sys.path:\n    sys.path.insert(0, "${PY_HOME}")`);
+    api = pyodide.pyimport('crg_climate.worker_api');
+    stage('ready');
+    schedule();
+  } catch (err) {
+    post({ type: 'boot-error', message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+function schedule(): void {
+  if (draining || !api) return;
+  draining = true;
+  // A macrotask boundary lets queued 'cancel' messages arrive before the next job.
+  setTimeout(drainOne, 0);
+}
+
+function drainOne(): void {
+  draining = false;
+  if (!api) return;
+  const job = queue.shift();
+  if (!job) return;
+  if (cancelled.has(job.id)) {
+    cancelled.delete(job.id);
+    post({ type: 'cancelled', id: job.id });
+    schedule();
+    return;
+  }
+  post({ type: 'started', id: job.id });
+  const fn = api[job.fn];
+  try {
+    if (typeof fn !== 'function') throw new Error(`Unknown analysis endpoint ${job.fn}.`);
+    const parsed = JSON.parse(fn(job.payload)) as
+      | { ok: true; result: unknown }
+      | { ok: false; error: string; error_type?: string };
+    if (parsed.ok) {
+      post({ type: 'result', id: job.id, scope: job.scope, ok: true, result: parsed.result });
+    } else {
+      post({ type: 'result', id: job.id, scope: job.scope, ok: false, error: parsed.error, errorType: parsed.error_type });
+    }
+  } catch (err) {
+    post({
+      type: 'result',
+      id: job.id,
+      scope: job.scope,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  schedule();
+}
+
+self.onmessage = (ev: MessageEvent<ToWorker>) => {
+  const msg = ev.data;
+  if (msg.type === 'init') {
+    void boot(msg.pythonBase);
+  } else if (msg.type === 'call') {
+    queue.push(msg);
+    schedule();
+  } else if (msg.type === 'cancel') {
+    for (const id of msg.ids) if (queue.some((j) => j.id === id)) cancelled.add(id);
+  }
+};

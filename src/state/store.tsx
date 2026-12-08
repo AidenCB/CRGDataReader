@@ -1,0 +1,265 @@
+import { createContext, useContext, useMemo, type Dispatch, type ReactNode } from 'react';
+import type { CycleSeries, DateRange, HomogVariable, IndexType, Repair, SourceUnits, StationKind, UnitSystem } from '../types';
+import { HISTORY_LIMIT, type SheetDoc, type SheetSnapshot } from './sheet';
+
+export type Tab = 'quality' | 'sheet' | 'trends' | 'cycles';
+
+export interface StationMeta {
+  id: string;
+  name: string;
+  originalName: string;
+  filename: string;
+  kind: StationKind;
+  stationCode: string | null;
+  sourceUnits: SourceUnits;
+  primaryColumn: string | null;
+  repairs: Repair[];
+  warnings: string[];
+  dateRange: DateRange | null;
+  /** Bumped whenever the engine's copy of this station changes. */
+  revision: number;
+  valueUnit: string | null;
+}
+
+export interface PrecipThreshold {
+  value: number;
+  unit: 'in' | 'mm';
+}
+
+export interface Settings {
+  tab: Tab;
+  selected: string; // station id or 'all'
+  lastSingle: string | null;
+  compareBeforeSheet: boolean;
+  yearStart: number | null;
+  yearEnd: number | null;
+  units: UnitSystem;
+  index: IndexType;
+  thresholds: { hot: number; cold: number; heavy: PrecipThreshold; storm5: PrecipThreshold };
+  layers: { annual: boolean; trend: boolean; gauss: boolean; resid: boolean };
+  homogVar: HomogVariable;
+  cycles: { index: IndexType; series: CycleSeries; arOrder: number | null; criterion: 'fpe' | 'aic' };
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  tab: 'quality',
+  selected: '',
+  lastSingle: null,
+  compareBeforeSheet: false,
+  yearStart: null,
+  yearEnd: null,
+  units: 'imperial',
+  index: 'hot',
+  thresholds: { hot: 95, cold: 5, heavy: { value: 1, unit: 'in' }, storm5: { value: 3, unit: 'in' } },
+  layers: { annual: true, trend: true, gauss: true, resid: false },
+  homogVar: 'TMIN',
+  cycles: { index: 'hot', series: 'residuals', arOrder: null, criterion: 'fpe' },
+};
+
+export interface AppState {
+  screen: 'import' | 'workspace';
+  stations: StationMeta[];
+  sheets: Record<string, SheetDoc>;
+  settings: Settings;
+}
+
+export const INITIAL_STATE: AppState = {
+  screen: 'import',
+  stations: [],
+  sheets: {},
+  settings: DEFAULT_SETTINGS,
+};
+
+export type Action =
+  | { type: 'restore'; stations: StationMeta[]; sheets: Record<string, SheetDoc>; settings: Settings }
+  | { type: 'addStations'; stations: StationMeta[]; sheets: Record<string, SheetDoc> }
+  | { type: 'removeStation'; id: string }
+  | { type: 'renameStation'; id: string; name: string }
+  | { type: 'screen'; screen: AppState['screen'] }
+  | { type: 'settings'; patch: Partial<Settings> }
+  | { type: 'setTab'; tab: Tab }
+  | { type: 'select'; id: string }
+  | { type: 'sheetCommit'; id: string; next: SheetSnapshot; nextRowId?: number; nextColId?: number }
+  | { type: 'sheetWidths'; id: string; widths: Record<string, number> }
+  | { type: 'sheetUndo'; id: string }
+  | { type: 'sheetRedo'; id: string }
+  | { type: 'sheetReset'; id: string }
+  | { type: 'synced'; id: string; dateRange: DateRange | null };
+
+function withSheet(state: AppState, id: string, fn: (doc: SheetDoc) => SheetDoc): AppState {
+  const doc = state.sheets[id];
+  if (!doc) return state;
+  return { ...state, sheets: { ...state.sheets, [id]: fn(doc) } };
+}
+
+function settleSelection(s: Settings, stations: StationMeta[]): Settings {
+  const ids = stations.map((x) => x.id);
+  let { selected, lastSingle } = s;
+  if (lastSingle && !ids.includes(lastSingle)) lastSingle = null;
+  if (!lastSingle) lastSingle = ids[0] ?? null;
+  if (selected === 'all' && ids.length < 2) selected = lastSingle ?? '';
+  if (selected !== 'all' && !ids.includes(selected)) selected = lastSingle ?? '';
+  return { ...s, selected, lastSingle };
+}
+
+export function reducer(state: AppState, a: Action): AppState {
+  switch (a.type) {
+    case 'restore':
+      return {
+        ...state,
+        stations: a.stations,
+        sheets: a.sheets,
+        settings: settleSelection({ ...DEFAULT_SETTINGS, ...a.settings, tab: a.settings.tab ?? 'quality' }, a.stations),
+      };
+    case 'addStations': {
+      const stations = [...state.stations, ...a.stations];
+      return { ...state, stations, sheets: { ...state.sheets, ...a.sheets }, settings: settleSelection(state.settings, stations) };
+    }
+    case 'removeStation': {
+      const stations = state.stations.filter((s) => s.id !== a.id);
+      const sheets = { ...state.sheets };
+      delete sheets[a.id];
+      return {
+        ...state,
+        stations,
+        sheets,
+        screen: stations.length ? state.screen : 'import',
+        settings: settleSelection(state.settings, stations),
+      };
+    }
+    case 'renameStation':
+      return { ...state, stations: state.stations.map((s) => (s.id === a.id ? { ...s, name: a.name } : s)) };
+    case 'screen':
+      return { ...state, screen: a.screen };
+    case 'settings':
+      return { ...state, settings: { ...state.settings, ...a.patch } };
+    case 'setTab': {
+      const s = state.settings;
+      if (a.tab === s.tab) return state;
+      let patch: Partial<Settings> = { tab: a.tab };
+      if (a.tab === 'sheet' && s.selected === 'all') {
+        // The spreadsheet is single-station: remember Compare All and restore it on the way out.
+        patch = { ...patch, selected: s.lastSingle ?? state.stations[0]?.id ?? '', compareBeforeSheet: true };
+      } else if (s.tab === 'sheet' && a.tab !== 'sheet' && s.compareBeforeSheet) {
+        patch = { ...patch, selected: state.stations.length > 1 ? 'all' : s.selected, compareBeforeSheet: false };
+      }
+      return { ...state, settings: { ...s, ...patch } };
+    }
+    case 'select': {
+      const s = state.settings;
+      if (a.id === 'all') {
+        if (s.tab === 'sheet' || state.stations.length < 2) return state;
+        return { ...state, settings: { ...s, selected: 'all' } };
+      }
+      return { ...state, settings: { ...s, selected: a.id, lastSingle: a.id, compareBeforeSheet: false } };
+    }
+    case 'sheetCommit':
+      return withSheet(state, a.id, (doc) => ({
+        ...doc,
+        past: [...doc.past, doc.current].slice(-HISTORY_LIMIT),
+        future: [],
+        current: a.next,
+        nextRowId: a.nextRowId ?? doc.nextRowId,
+        nextColId: a.nextColId ?? doc.nextColId,
+      }));
+    case 'sheetWidths':
+      return withSheet(state, a.id, (doc) => ({ ...doc, widths: a.widths }));
+    case 'sheetUndo':
+      return withSheet(state, a.id, (doc) =>
+        doc.past.length
+          ? { ...doc, past: doc.past.slice(0, -1), future: [doc.current, ...doc.future], current: doc.past[doc.past.length - 1] }
+          : doc,
+      );
+    case 'sheetRedo':
+      return withSheet(state, a.id, (doc) =>
+        doc.future.length ? { ...doc, past: [...doc.past, doc.current], future: doc.future.slice(1), current: doc.future[0] } : doc,
+      );
+    case 'sheetReset':
+      return withSheet(state, a.id, (doc) =>
+        doc.current === doc.baseline
+          ? doc
+          : { ...doc, past: [...doc.past, doc.current].slice(-HISTORY_LIMIT), future: [], current: doc.baseline },
+      );
+    case 'synced':
+      return {
+        ...state,
+        stations: state.stations.map((s) =>
+          s.id === a.id ? { ...s, revision: s.revision + 1, dateRange: a.dateRange ?? s.dateRange } : s,
+        ),
+      };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Context
+// ---------------------------------------------------------------------------
+
+interface StoreValue {
+  state: AppState;
+  dispatch: Dispatch<Action>;
+}
+
+const StoreContext = createContext<StoreValue | null>(null);
+
+export function StoreProvider({ state, dispatch, children }: StoreValue & { children: ReactNode }) {
+  const value = useMemo(() => ({ state, dispatch }), [state, dispatch]);
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}
+
+export function useStore(): StoreValue {
+  const v = useContext(StoreContext);
+  if (!v) throw new Error('useStore outside StoreProvider');
+  return v;
+}
+
+// ---------------------------------------------------------------------------
+// Derived scope
+// ---------------------------------------------------------------------------
+
+function lastCompleteYear(r: DateRange): number {
+  const end = r.end;
+  if (end.length === 4) return Number(end);
+  return end.endsWith('-12-31') ? r.years[1] : r.years[1] - 1;
+}
+
+export interface Scope {
+  bounds: [number, number] | null;
+  yearStart: number;
+  yearEnd: number;
+  common: [number, number] | null;
+  isCompare: boolean;
+  station: StationMeta | null;
+  units: UnitSystem;
+}
+
+export function computeScope(state: AppState): Scope {
+  const { stations, settings } = state;
+  const ranges = stations.map((s) => s.dateRange).filter((r): r is DateRange => !!r);
+  const bounds: [number, number] | null = ranges.length
+    ? [Math.min(...ranges.map((r) => r.years[0])), Math.max(...ranges.map((r) => r.years[1]))]
+    : null;
+  const defaultEnd = ranges.length ? Math.max(...ranges.map(lastCompleteYear)) : 0;
+  let yearStart = settings.yearStart ?? bounds?.[0] ?? 0;
+  let yearEnd = settings.yearEnd ?? Math.max(defaultEnd, yearStart);
+  if (bounds) {
+    yearStart = Math.min(Math.max(yearStart, bounds[0]), bounds[1]);
+    yearEnd = Math.min(Math.max(yearEnd, yearStart), bounds[1]);
+  }
+  // Compare All only compares daily stations, so their overlap is the common period.
+  const daily = stations.filter((s) => s.kind !== 'annual_series' && s.dateRange).map((s) => s.dateRange as DateRange);
+  const forCommon = daily.length ? daily : ranges;
+  let common: [number, number] | null = null;
+  if (forCommon.length) {
+    const c0 = Math.max(yearStart, ...forCommon.map((r) => r.years[0]));
+    const c1 = Math.min(yearEnd, ...forCommon.map(lastCompleteYear));
+    common = c1 >= c0 ? [c0, c1] : null;
+  }
+  const isCompare = settings.selected === 'all' && stations.length > 1;
+  const station = isCompare ? null : stations.find((s) => s.id === settings.selected) ?? stations[0] ?? null;
+  return { bounds, yearStart, yearEnd, common, isCompare, station, units: settings.units };
+}
+
+export function useScope(): Scope {
+  const { state } = useStore();
+  return useMemo(() => computeScope(state), [state]);
+}
