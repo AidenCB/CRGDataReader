@@ -859,29 +859,69 @@ class TestWorkerApiPhase2:
                                                  "reference_station_ids": four_stations, "year_start": 2005}))["result"]
         assert res["series"]["years"][0] == 2005 and res["homogeneity"]["shift_detected"] is False
 
-    def test_sync_station_updates_cache_and_analyses(self, four_stations):
-        sid = four_stations[0]
+    def test_sync_station_updates_cache_and_analyses(self, monkeypatch):
+        # Keep destructive cache checks independent of the module-scoped stations.
+        for cache in ("_STATIONS", "_CALENDARS", "_ANNUAL_CACHE"):
+            monkeypatch.setattr(worker_api, cache, {})
+
+        def parse(text, filename):
+            result = json.loads(worker_api.api_parse_file({"text": text, "filename": filename}))
+            return result["result"]["stations"][0]["id"]
+
+        def trends(station_id):
+            return json.loads(worker_api.api_index_and_trends({
+                "station_id": station_id, "index_type": "hot",
+                "threshold": {"mode": "fixed", "value": 100, "unit": "°F"},
+            }))["result"]
+
+        def quality(station_id):
+            return json.loads(worker_api.api_quality({
+                "station_id": station_id, "homogeneity": True, "variable": "TMAX",
+            }))["result"]
+
+        sid = parse(_synthetic_station_csv(1), "AlphaDaily.csv")
         st = worker_api._STATIONS[sid]
-        before = json.loads(worker_api.api_index_and_trends({"station_id": sid, "index_type": "hot",
-                                                             "threshold": {"mode": "fixed", "value": 100, "unit": "°F"}}))["result"]
+        assert sid not in worker_api._CALENDARS
+        before = trends(sid)
+        original = worker_api._CALENDARS[sid]
         assert before["index"]["values"][before["index"]["years"].index(2000)] == 0
         rows = [dict(r) for r in st["rows"]]
         for r in rows:
             if r["DATE"].startswith("2000-07-"):
                 r["TMAX"] = 105.0
-        q_before = json.loads(worker_api.api_quality({"station_id": sid, "homogeneity": True, "variable": "TMAX"}))["result"]
+        q_before = quality(sid)
+        assert worker_api._CALENDARS[sid] is original
         res = json.loads(worker_api.api_sync_station({"station_id": sid, "name": "Edited", "columns": st["columns"],
                                                       "rows": rows}))
         assert res["ok"], res.get("error")
         assert res["result"]["station_id"] == sid and res["result"]["row_count"] == len(rows)
         assert worker_api._STATIONS[sid]["name"] == "Edited"
-        after = json.loads(worker_api.api_index_and_trends({"station_id": sid, "index_type": "hot",
-                                                            "threshold": {"mode": "fixed", "value": 100, "unit": "°F"}}))["result"]
+        assert sid not in worker_api._CALENDARS
+        after = trends(sid)
+        edited = worker_api._CALENDARS[sid]
+        assert edited is not original
         assert after["index"]["values"][after["index"]["years"].index(2000)] == 31
         # The memoised annual series is invalidated by the sync.
-        q_after = json.loads(worker_api.api_quality({"station_id": sid, "homogeneity": True, "variable": "TMAX"}))["result"]
+        q_after = quality(sid)
+        assert worker_api._CALENDARS[sid] is edited
         i = q_after["series"]["years"].index(2000)
         assert q_after["series"]["values"][i] > q_before["series"]["values"][i]
+
+        csv = "DATE,PRCP,TMAX,TMIN\n" + "".join(
+            f"{r['DATE']},{r['PRCP']},{r['TMAX']},{r['TMIN']}\n" for r in rows
+        )
+        fresh = parse(csv, "FreshDaily.csv")
+        fresh_trends = trends(fresh)
+        fresh_quality = quality(fresh)
+        for key in ("index", "trends", "homogeneity"):
+            assert after[key] == fresh_trends[key]
+        for key in ("coverage", "series", "homogeneity"):
+            assert q_after[key] == fresh_quality[key]
+
+        worker_api.api_clear_cache({"station_ids": [fresh]})
+        assert set(worker_api._STATIONS) == {sid}
+        assert worker_api._CALENDARS == {sid: edited}
+        assert {key[0] for key in worker_api._ANNUAL_CACHE} == {sid}
 
         # Name-only sync keeps rows; unknown ids need columns + rows.
         res2 = json.loads(worker_api.api_sync_station({"station_id": sid, "name": "Renamed"}))["result"]
@@ -893,3 +933,9 @@ class TestWorkerApiPhase2:
         assert created["row_count"] == 800 and created["dateRange"]["start"] == "1980-01-01"
         cov = json.loads(worker_api.api_quality({"station_id": "restored"}))
         assert cov["ok"] and "TMAX" in cov["result"]["coverage"]["variables"]
+
+        quality(sid)
+        worker_api.api_clear_cache({})
+        assert not worker_api._STATIONS
+        assert not worker_api._CALENDARS
+        assert not worker_api._ANNUAL_CACHE
