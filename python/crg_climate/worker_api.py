@@ -58,6 +58,19 @@ def to_json(obj: Any) -> str:
     return json.dumps(jsonable(obj), allow_nan=False, ensure_ascii=False)
 
 
+def _to_json_fast(obj: Any) -> str:
+    """Fast-path JSON serialisation for endpoint envelopes (string-keyed dicts).
+
+    Skips the recursive ``jsonable()`` walk when ``obj`` already holds only
+    JSON-native finite values (such as parsed daily row tables), falling back
+    to :func:`to_json` on numpy types, NaN/Inf, dates, or non-string keys.
+    """
+    try:
+        return json.dumps(obj, allow_nan=False, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return to_json(obj)
+
+
 def _load(payload: Any) -> Dict[str, Any]:
     if payload is None:
         return {}
@@ -71,9 +84,9 @@ def _load(payload: Any) -> Dict[str, Any]:
 def _endpoint(fn: Callable[[Dict[str, Any]], Any]) -> Callable[[Any], str]:
     def wrapper(payload: Any = None) -> str:
         try:
-            return to_json({"ok": True, "result": fn(_load(payload))})
+            return _to_json_fast({"ok": True, "result": fn(_load(payload))})
         except Exception as exc:  # report every failure to the UI as data
-            return to_json({
+            return _to_json_fast({
                 "ok": False,
                 "error": str(exc) or exc.__class__.__name__,
                 "error_type": exc.__class__.__name__,
