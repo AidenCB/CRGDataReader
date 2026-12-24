@@ -34,8 +34,8 @@ import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.stats import chi2
 
+from ._stats import chi2_ppf
 from ._util import annual_grid, interpolate_interior_gaps, lag1_autocorrelation, to_list
 
 __all__ = ["compute_mesa", "burg"]
@@ -158,7 +158,7 @@ def compute_mesa(
 
     r = lag1_autocorrelation(z)
     red = _red_noise(r, freqs)
-    signif = red * chi2.ppf(0.95, 2) / 2.0
+    signif = red * float(chi2_ppf(0.95, 2)) / 2.0
 
     # Local maxima of the spectrum on the period grid.
     peaks = []

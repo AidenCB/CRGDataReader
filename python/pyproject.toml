@@ -7,10 +7,10 @@ name = "crg-climate"
 version = "0.1.0"
 description = "Climate science engine for CRGDataReader (NOAA ingestion, indices, trends, MESA, wavelets)."
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy"]
+dependencies = ["numpy"]
 
 [project.optional-dependencies]
-test = ["pytest", "pycwt"]
+test = ["pytest", "scipy", "pycwt"]
 
 [tool.setuptools]
 packages = ["crg_climate"]
