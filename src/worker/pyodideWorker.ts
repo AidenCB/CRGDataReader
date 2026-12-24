@@ -40,8 +40,32 @@ function stage(s: BootStage): void {
   post({ type: 'stage', stage: s });
 }
 
+async function fetchPythonSources(
+  pythonBase: string,
+): Promise<{ ok: true; sources: { file: string; text: string }[] } | { ok: false; error: unknown }> {
+  try {
+    const base = pythonBase.endsWith('/') ? pythonBase : `${pythonBase}/`;
+    const manifestRes = await fetch(`${base}manifest.json`, { cache: 'no-cache' });
+    if (!manifestRes.ok) throw new Error(`Could not load the analysis modules (${manifestRes.status}).`);
+    const manifest = (await manifestRes.json()) as { files: string[]; version: string };
+    const sources = await Promise.all(
+      manifest.files.map(async (file) => {
+        const res = await fetch(`${base}${file}?v=${manifest.version}`);
+        if (!res.ok) throw new Error(`Could not load ${file} (${res.status}).`);
+        return { file, text: await res.text() };
+      }),
+    );
+    return { ok: true, sources };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 async function boot(pythonBase: string): Promise<void> {
   try {
+    // Overlap fetching our Python modules with downloading and compiling Pyodide + NumPy.
+    const sourcesPromise = fetchPythonSources(pythonBase);
+
     stage('runtime');
     const mod = (await import(/* @vite-ignore */ `${PYODIDE_BASE}pyodide.mjs`)) as {
       loadPyodide: (opts: { indexURL: string }) => Promise<PyodideApi>;
@@ -52,18 +76,12 @@ async function boot(pythonBase: string): Promise<void> {
     await pyodide.loadPackage(['numpy'], { messageCallback: () => undefined });
 
     stage('modules');
-    const base = pythonBase.endsWith('/') ? pythonBase : `${pythonBase}/`;
-    const manifestRes = await fetch(`${base}manifest.json`, { cache: 'no-cache' });
-    if (!manifestRes.ok) throw new Error(`Could not load the analysis modules (${manifestRes.status}).`);
-    const manifest = (await manifestRes.json()) as { files: string[]; version: string };
+    const fetched = await sourcesPromise;
+    if (!fetched.ok) throw fetched.error;
     pyodide.FS.mkdirTree(`${PY_HOME}/crg_climate`);
-    await Promise.all(
-      manifest.files.map(async (file) => {
-        const res = await fetch(`${base}${file}?v=${manifest.version}`);
-        if (!res.ok) throw new Error(`Could not load ${file} (${res.status}).`);
-        pyodide.FS.writeFile(`${PY_HOME}/crg_climate/${file}`, await res.text());
-      }),
-    );
+    for (const { file, text } of fetched.sources) {
+      pyodide.FS.writeFile(`${PY_HOME}/crg_climate/${file}`, text);
+    }
     pyodide.runPython(`import sys\nif "${PY_HOME}" not in sys.path:\n    sys.path.insert(0, "${PY_HOME}")`);
     api = pyodide.pyimport('crg_climate.worker_api');
     stage('ready');
