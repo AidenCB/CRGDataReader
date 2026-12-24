@@ -1,11 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import type { PlotData, PlotLayout, PlotlyStatic } from 'plotly.js-dist-min';
+import type { PlotData, PlotLayout, PlotlyStatic } from 'plotly.js-cartesian-dist-min';
 
 let plotlyPromise: Promise<PlotlyStatic> | null = null;
 
 export function loadPlotly(): Promise<PlotlyStatic> {
   if (!plotlyPromise) {
-    plotlyPromise = import('plotly.js-dist-min')
+    plotlyPromise = import('plotly.js-cartesian-dist-min')
       .then((m) => (m as unknown as { default: PlotlyStatic }).default ?? (m as unknown as PlotlyStatic))
       .catch((e: unknown) => {
         plotlyPromise = null; // A dropped connection must not break every later chart.

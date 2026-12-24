@@ -1,4 +1,4 @@
-import type { PlotLayout } from 'plotly.js-dist-min';
+import type { PlotLayout } from 'plotly.js-cartesian-dist-min';
 
 export const C = {
   maroon: '#862633',
