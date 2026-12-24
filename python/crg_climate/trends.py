@@ -37,9 +37,16 @@ import math
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
-from scipy import stats
-from scipy.ndimage import gaussian_filter1d
 
+from ._stats import (
+    gaussian_filter1d_reflect,
+    linregress,
+    normal_ppf,
+    normal_sf,
+    rankdata,
+    student_t_ppf,
+    student_t_sf,
+)
 from ._util import annual_grid, clean_float, interpolate_interior_gaps, to_list
 
 __all__ = [
@@ -62,11 +69,11 @@ def linear_trend(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
     n = t.size
     if n < 3:
         raise ValueError("Linear regression needs at least 3 points.")
-    res = stats.linregress(t, x)
+    res = linregress(t, x)
     slope, intercept = float(res.slope), float(res.intercept)
     se = float(res.stderr)
     df = n - 2
-    tcrit = float(stats.t.ppf(1 - alpha / 2, df))
+    tcrit = float(student_t_ppf(1 - alpha / 2, df))
     fitted = slope * t + intercept
     resid = x - fitted
 
@@ -80,7 +87,7 @@ def linear_trend(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
     p_adj: Optional[float] = None
     if n_eff > 3 and se > 0:
         se_adj = se * math.sqrt((n - 2) / (n_eff - 2))
-        p_adj = float(2 * stats.t.sf(abs(slope / se_adj), n_eff - 2))
+        p_adj = float(2 * student_t_sf(abs(slope / se_adj), n_eff - 2))
     elif se == 0:
         p_adj = float(res.pvalue)
 
@@ -161,15 +168,15 @@ def mann_kendall(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
     s = float(np.sign(x[j] - x[i]).sum())
     var_s = _mk_variance(x)
     z = _z_from_s(s, var_s)
-    p = float(2 * stats.norm.sf(abs(z)))
+    p = float(2 * normal_sf(abs(z)))
 
     sen = theil_sen(t, x)
     detr = x - sen["slope_per_year"] * t
-    ranks = stats.rankdata(detr)
+    ranks = rankdata(detr)
     correction = 1.0
     if np.std(ranks) > 0:
         rho = _acf(ranks, n - 1)
-        bound = stats.norm.ppf(1 - alpha / 2) / math.sqrt(n)
+        bound = normal_ppf(1 - alpha / 2) / math.sqrt(n)
         total = 0.0
         for k in range(1, n - 2):
             if abs(rho[k]) > bound:
@@ -177,7 +184,7 @@ def mann_kendall(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
         correction = 1 + 2.0 / (n * (n - 1) * (n - 2)) * total
     var_mod = var_s * correction
     z_mod = _z_from_s(s, var_mod) if var_mod > 0 else z
-    p_mod = float(2 * stats.norm.sf(abs(z_mod)))
+    p_mod = float(2 * normal_sf(abs(z_mod)))
     return {
         "S": s,
         "var_S": float(var_s),
@@ -228,7 +235,7 @@ def gaussian_lowpass(
     if np.isfinite(values).sum() < 2 or sigma <= 0:
         return {"smooth": out, "sigma": sigma, "interpolated_years": []}
     yrs, filled, interp_years, long_gap = interpolate_interior_gaps(years, values, max_gap=max_gap_years)
-    smooth = gaussian_filter1d(filled, sigma=sigma, mode="reflect", truncate=3.0)
+    smooth = gaussian_filter1d_reflect(filled, sigma=sigma, truncate=3.0)
     smooth[long_gap] = np.nan
     offset = int(yrs[0] - years[0])
     out[offset:offset + smooth.size] = smooth

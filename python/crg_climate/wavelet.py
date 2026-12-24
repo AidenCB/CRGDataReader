@@ -39,8 +39,8 @@ import math
 from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
-from scipy.stats import chi2
 
+from ._stats import chi2_ppf
 from ._util import annual_grid, interpolate_interior_gaps, lag1_autocorrelation, to_list
 
 __all__ = ["compute_morlet_cwt", "morlet_flambda", "morlet_cwt_raw"]
@@ -126,7 +126,7 @@ def compute_morlet_cwt(
     alpha = lag1_autocorrelation(z)
     freq = dt / periods
     p_k = (1 - alpha ** 2) / (1 + alpha ** 2 - 2 * alpha * np.cos(2 * math.pi * freq))
-    signif = p_k * chi2.ppf(significance_level, _DOFMIN) / _DOFMIN
+    signif = p_k * float(chi2_ppf(significance_level, _DOFMIN)) / _DOFMIN
     sig95 = power / signif[:, None]
 
     # Global wavelet spectrum and its time-averaged significance.
@@ -135,7 +135,7 @@ def compute_morlet_cwt(
     n_avg = np.maximum(n - scales, 1.0)
     dof = _DOFMIN * np.sqrt(1 + (n_avg * dt / (gamma * scales)) ** 2)
     dof = np.maximum(dof, _DOFMIN)
-    global_signif = p_k * chi2.ppf(significance_level, dof) / dof
+    global_signif = p_k * np.asarray(chi2_ppf(significance_level, dof)) / dof
 
     return {
         "years": [int(y) for y in yrs],

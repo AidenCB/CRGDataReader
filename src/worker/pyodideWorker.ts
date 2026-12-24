@@ -49,7 +49,7 @@ async function boot(pythonBase: string): Promise<void> {
     const pyodide = await mod.loadPyodide({ indexURL: PYODIDE_BASE });
 
     stage('packages');
-    await pyodide.loadPackage(['numpy', 'scipy'], { messageCallback: () => undefined });
+    await pyodide.loadPackage(['numpy'], { messageCallback: () => undefined });
 
     stage('modules');
     const base = pythonBase.endsWith('/') ? pythonBase : `${pythonBase}/`;
