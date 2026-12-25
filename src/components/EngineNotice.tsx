@@ -23,8 +23,8 @@ export function EngineNotice({ busyText = 'Computing…' }: { busyText?: string 
           type="button"
           className="link-btn"
           onClick={() => {
-            clearAnalysisErrors();
             climate.restart();
+            clearAnalysisErrors();
           }}
         >
           Retry

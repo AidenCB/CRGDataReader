@@ -6,7 +6,7 @@
 // in the cache but never shown, and superseded requests that have not
 // started yet are cancelled in the worker.
 
-import { useEffect, useMemo, useReducer, useRef } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
 import { CancelledError, climate } from '../worker/climateClient';
 import type { Priority } from '../worker/protocol';
 
@@ -29,8 +29,23 @@ export interface AnalysisState<T> {
 const CACHE_LIMIT = 80;
 const cache = new Map<string, unknown>();
 const errors = new Map<string, string>();
-/** Bumped by retries so effects re-run even though the wanted scopes are unchanged. */
+/** Bumped by retries/restarts so every mounted hook re-runs even when scopes are unchanged. */
 let generation = 0;
+const genListeners = new Set<() => void>();
+
+function getGeneration(): number {
+  return generation;
+}
+
+function subscribeGeneration(fn: () => void): () => void {
+  genListeners.add(fn);
+  return () => genListeners.delete(fn);
+}
+
+function bumpGeneration(): void {
+  generation++;
+  genListeners.forEach((fn) => fn());
+}
 
 function remember(scope: string, value: unknown): void {
   cache.delete(scope);
@@ -46,11 +61,13 @@ interface InFlight {
   id: number;
   scope: string;
   priority: Priority;
+  gen: number;
 }
 
 /** Run several requests at once; `null` entries are skipped. */
 export function useAnalyses<T>(requests: (AnalysisRequest | null)[]): AnalysisState<T>[] {
   const [, force] = useReducer((n: number) => n + 1, 0);
+  const gen = useSyncExternalStore(subscribeGeneration, getGeneration);
   const inflight = useRef(new Map<number, InFlight>()); // slot -> request
   const lastGood = useRef(new Map<number, T>());
   const wanted = requests.map((r) => r?.scope ?? null);
@@ -80,7 +97,7 @@ export function useAnalyses<T>(requests: (AnalysisRequest | null)[]): AnalysisSt
         return;
       }
       const priority = req.priority ?? 'normal';
-      if (current?.scope === req.scope) {
+      if (current?.scope === req.scope && current.gen === gen) {
         if (current.priority !== priority) {
           climate.prioritize(current.id, priority);
           current.priority = priority;
@@ -89,7 +106,7 @@ export function useAnalyses<T>(requests: (AnalysisRequest | null)[]): AnalysisSt
       }
       if (current) climate.cancel(current.id);
       const call = climate.call<T>(req.fn, req.payload, req.scope, priority);
-      active.set(slot, { id: call.id, scope: req.scope, priority });
+      active.set(slot, { id: call.id, scope: req.scope, priority, gen });
       call.promise.then(
         (result) => {
           remember(req.scope, result);
@@ -97,14 +114,16 @@ export function useAnalyses<T>(requests: (AnalysisRequest | null)[]): AnalysisSt
           force();
         },
         (err: unknown) => {
-          if (active.get(slot)?.id === call.id) active.delete(slot);
+          const isCurrent = active.get(slot)?.id === call.id;
+          if (isCurrent) active.delete(slot);
           if (err instanceof CancelledError) return;
+          if (gen !== generation) return;
           errors.set(req.scope, err instanceof Error ? err.message : String(err));
           force();
         },
       );
     });
-  }, [wantedKey, priorityKey, generation]);
+  }, [wantedKey, priorityKey, gen]);
 
   useEffect(
     () => () => {
@@ -129,15 +148,13 @@ export function useAnalyses<T>(requests: (AnalysisRequest | null)[]): AnalysisSt
 
 export function useAnalysis<T>(request: AnalysisRequest | null): AnalysisState<T> & { retry: () => void } {
   const [state] = useAnalyses<T>([request]);
-  const [, force] = useReducer((n: number) => n + 1, 0);
   const scope = request?.scope;
   const retry = useMemo(
     () => () => {
       if (scope) {
         errors.delete(scope);
         cache.delete(scope);
-        generation++;
-        force();
+        bumpGeneration();
       }
     },
     [scope],
@@ -148,5 +165,12 @@ export function useAnalysis<T>(request: AnalysisRequest | null): AnalysisState<T
 /** Forget every recorded error (e.g. after the engine restarts). */
 export function clearAnalysisErrors(): void {
   errors.clear();
-  generation++;
+  bumpGeneration();
+}
+
+/** Reset internal analysis caches (used in tests). */
+export function resetAnalysisCacheForTests(): void {
+  cache.clear();
+  errors.clear();
+  bumpGeneration();
 }
