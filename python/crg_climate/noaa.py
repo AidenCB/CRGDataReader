@@ -30,8 +30,9 @@ import csv
 import math
 import re
 from datetime import date
+from itertools import chain, islice, tee
 from statistics import median
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 __all__ = [
     "parse_delimited_text",
@@ -103,7 +104,7 @@ def parse_date(text: Any, order: str = "mdy") -> Optional[date]:
     if text is None:
         return None
     s = str(text).strip().strip('"')
-    if not s:
+    if not s or not s[0].isdecimal():
         return None
     try:
         m = _ISO_RE.match(s)
@@ -125,6 +126,18 @@ def parse_date(text: Any, order: str = "mdy") -> Optional[date]:
     return None
 
 
+def _iso_date(value: str, order: str) -> Optional[str]:
+    """Validate canonical dates without regex matching or reformatting."""
+    if len(value) == 10 and value[4] == value[7] == "-" and value[5] != "W" and value.isascii():
+        try:
+            date.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    parsed = parse_date(value, order)
+    return parsed.isoformat() if parsed else None
+
+
 def _to_float(text: Any) -> Optional[float]:
     """Convert text to a finite float, or ``None`` if it is not numeric."""
     if text is None:
@@ -143,7 +156,10 @@ def _to_float(text: Any) -> Optional[float]:
 
 
 def _is_sentinel(value: float, sentinels: Sequence[float]) -> bool:
-    return any(abs(value - s) < 1e-9 for s in sentinels)
+    for sentinel in sentinels:
+        if abs(value - sentinel) < 1e-9:
+            return True
+    return False
 
 
 def _slug(text: str) -> str:
@@ -263,11 +279,10 @@ def infer_source_units(column_values: Dict[str, List[Optional[float]]]) -> Dict[
     temp_unit: Optional[str] = None
     if temps:
         t_max = max(temps)
-        t_med = median(temps)
         if t_max > 60:
             temp_unit = "°F"
             evidence.append(f"temperatures reach {t_max:g} (only possible in °F)")
-        elif t_max < 50 and t_med < 25:
+        elif t_max < 50 and (t_med := median(temps)) < 25:
             temp_unit = "°C"
             evidence.append(f"temperatures peak at {t_max:g} with median {t_med:g} (°C range)")
 
@@ -325,15 +340,13 @@ def _column_kind(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _data_lines(text: str) -> List[Tuple[int, str]]:
+def _data_lines(text: str) -> Iterator[Tuple[int, str]]:
     """Return ``(line_number, line)`` for non-blank, non-comment lines."""
-    out = []
     for i, line in enumerate(text.splitlines(), start=1):
         s = line.strip()
         if not s or s.startswith(_COMMENT_PREFIXES):
             continue
-        out.append((i, line))
-    return out
+        yield i, line
 
 
 def _detect_delimiter(lines: Sequence[str]) -> str:
@@ -357,14 +370,19 @@ def _detect_delimiter(lines: Sequence[str]) -> str:
     return best if best_score >= 0.6 else "whitespace"
 
 
-def _split_lines(numbered: Sequence[Tuple[int, str]], delimiter: str) -> List[Tuple[int, List[str]]]:
+def _split_lines(numbered: Iterable[Tuple[int, str]], delimiter: str) -> List[Tuple[int, List[str]]]:
     """Split lines into fields, dropping rows whose fields are all empty (``",,"``)."""
     if delimiter == "whitespace":
-        out = [(n, ln.split()) for n, ln in numbered]
-    else:
-        reader = csv.reader([ln for _, ln in numbered], delimiter=delimiter)
-        out = [(n, [f.strip() for f in fields]) for (n, _), fields in zip(numbered, reader)]
-    return [(n, f) for n, f in out if any(x != "" for x in f)]
+        return [(n, line.split()) for n, line in numbered]
+    # Keep record numbers aligned as before even when a quoted field spans lines.
+    numbers, lines = tee(numbered)
+    reader = csv.reader((line for _, line in lines), delimiter=delimiter)
+    records = []
+    for (n, _), fields in zip(numbers, reader):
+        fields = [f.strip() for f in fields]
+        if any(fields):
+            records.append((n, fields))
+    return records
 
 
 def _looks_numeric(token: str) -> bool:
@@ -562,64 +580,36 @@ def _find_date_column(names: List[str], body: List[Tuple[int, List[str]]], order
     return None
 
 
-def _repair_shifted_rows(
-    names: List[str],
-    body: List[Tuple[int, List[str]]],
-    date_idx: int,
-    order: str,
-    apply: bool,
-) -> Tuple[List[Tuple[int, List[str]]], List[Dict[str, Any]]]:
-    """Detect and fix rows whose leading columns (before DATE) were dropped.
+def _shift_repair(names: List[str], fields: List[str], line_no: int,
+                  date_idx: int, apply: bool) -> Dict[str, Any]:
+    """Log a shifted row and apply the repair in place only if no data would be lost."""
+    keep = len(names) - date_idx
+    repair = {
+        "row_id": line_no,
+        "original_row": dict(zip(names, fields)),
+        "repaired_row": None,
+        "applied": False,
+        "shift": date_idx,
+    }
+    if any(fields[keep:]):
+        repair["reason"] = "Row appears shifted but repairing would drop non-empty trailing values; left unchanged."
+        return repair
 
-    A row is "shifted" when its *first* field parses as a date while the DATE
-    position does not. The fix moves every value right by ``date_idx``
-    positions, leaving the leading metadata empty. Trailing fields pushed past
-    the last column must be empty (NOAA pads such rows with commas), otherwise
-    the row is left alone and the problem is reported.
-    """
-    if date_idx <= 0:
-        return body, []
-    ncol = len(names)
-    repairs: List[Dict[str, Any]] = []
-    out: List[Tuple[int, List[str]]] = []
-    for line_no, fields in body:
-        fields = list(fields) + [""] * max(0, ncol - len(fields))
-        shifted = parse_date(fields[0], order) is not None and parse_date(fields[date_idx], order) is None
-        overflow = fields[ncol - date_idx:] if shifted else []
-        if shifted and any(f != "" for f in overflow):
-            # Values would fall off the end; leave untouched but warn via repair log.
-            repairs.append({
-                "row_id": line_no,
-                "original_row": dict(zip(names, fields[:ncol])),
-                "repaired_row": None,
-                "applied": False,
-                "shift": date_idx,
-                "reason": "Row appears shifted but repairing would drop non-empty trailing values; left unchanged.",
-            })
-            out.append((line_no, fields))
-            continue
-        if shifted:
-            repaired = [""] * date_idx + fields[: ncol - date_idx]
-            moved = [
-                f"{v} {names[i]}->{names[i + date_idx]}"
-                for i, v in enumerate(fields[: ncol - date_idx]) if v != ""
-            ]
-            repairs.append({
-                "row_id": line_no,
-                "original_row": dict(zip(names, fields[:ncol])),
-                "repaired_row": dict(zip(names, repaired)),
-                "applied": apply,
-                "shift": date_idx,
-                "reason": (
-                    f"Leading column(s) {', '.join(names[:date_idx])} were missing, so the date "
-                    f"appeared in {names[0]}. Shifted values right by {date_idx} "
-                    f"({'; '.join(moved)})."
-                ),
-            })
-            out.append((line_no, repaired if apply else fields))
-        else:
-            out.append((line_no, fields))
-    return out, repairs
+    repaired = [""] * date_idx + fields[:keep]
+    moved = [
+        f"{v} {names[i]}->{names[i + date_idx]}"
+        for i, v in enumerate(fields[:keep]) if v
+    ]
+    repair["repaired_row"] = dict(zip(names, repaired))
+    repair["applied"] = apply
+    repair["reason"] = (
+        f"Leading column(s) {', '.join(names[:date_idx])} were missing, so the date "
+        f"appeared in {names[0]}. Shifted values right by {date_idx} "
+        f"({'; '.join(moved)})."
+    )
+    if apply:
+        fields[:] = repaired
+    return repair
 
 
 def _parse_table(
@@ -636,10 +626,9 @@ def _parse_table(
     has_header = not all(_looks_numeric(t) or parse_date(t) is not None for t in header_fields if t)
     if has_header:
         names, is_noaa = _normalise_header(header_fields, column_mapping)
-        body = records[1:]
+        del records[0]
     else:
         names, is_noaa = _normalise_header([f"Column {i + 1}" for i in range(len(header_fields))], column_mapping)
-        body = records
     if format_mode == "noaa_daily":
         is_noaa = True
     elif format_mode == "generic":
@@ -647,59 +636,53 @@ def _parse_table(
 
     ncol = len(names)
     if date_order == "auto":
-        date_order = _detect_date_order([f[0] for _, f in body if f] +
-                                        [f[min(2, len(f) - 1)] for _, f in body[:50] if f])
+        date_order = _detect_date_order([f[0] for _, f in records[:2000] if f] +
+                                        [f[min(2, len(f) - 1)] for _, f in records[:50] if f])
 
-    date_idx = _find_date_column(names, body, date_order)
-    repairs: List[Dict[str, Any]] = []
-    if date_idx is not None and date_idx > 0:
-        body, repairs = _repair_shifted_rows(names, body, date_idx, date_order, repair_shifted_rows)
+    date_idx = _find_date_column(names, records, date_order)
+    kind = "noaa_daily" if is_noaa else "generic"
+    station_idx = names.index("STATION") if is_noaa and "STATION" in names else None
 
-    # Normalise row widths.
+    # Assign each repair alongside its row, including inherited station IDs.
+    groups: Dict[str, List[Tuple[int, List[str]]]] = {}
+    group_repairs: Dict[str, List[Dict[str, Any]]] = {}
+    last_station = None
     width_issues = 0
-    fixed_body = []
-    for line_no, fields in body:
-        if len(fields) != ncol:
-            if len(fields) > ncol and any(f != "" for f in fields[ncol:]):
+    for record in records:
+        line_no, fields = record
+        if len(fields) < ncol:
+            fields.extend([""] * (ncol - len(fields)))
+        repair = None
+        if date_idx and fields[0] != last_station and parse_date(fields[0], date_order) is not None:
+            if parse_date(fields[date_idx], date_order) is None:
+                repair = _shift_repair(names, fields, line_no, date_idx, repair_shifted_rows)
+        if len(fields) > ncol:
+            if any(fields[ncol:]):
                 width_issues += 1
-            fields = (list(fields) + [""] * ncol)[:ncol]
-        fixed_body.append((line_no, fields))
-    body = fixed_body
+            del fields[ncol:]
+
+        if station_idx is not None:
+            sid = fields[station_idx]
+            if sid and (sid == last_station or parse_date(sid, date_order) is None):
+                last_station = sid
+            elif last_station is not None and repair:
+                repair["reason"] += f" Station ID inherited from preceding row ({last_station})."
+        key = last_station or "__single__"
+        if key not in groups:
+            groups[key] = []
+            group_repairs[key] = []
+        groups[key].append(record)
+        if repair:
+            group_repairs[key].append(repair)
+    records.clear()
     if width_issues:
         file_warnings.append(f"{width_issues} row(s) had extra non-empty fields that were ignored.")
 
-    kind = "noaa_daily" if is_noaa else "generic"
-    station_idx = names.index("STATION") if "STATION" in names else None
-
-    # Group rows by station (multi-station split).
-    groups: Dict[str, List[Tuple[int, List[str]]]] = {}
-    order_keys: List[str] = []
-    inherited_station: Dict[int, str] = {}
-    last_station = None
-    for line_no, fields in body:
-        key = "__single__"
-        if is_noaa and station_idx is not None:
-            sid = fields[station_idx].strip()
-            if sid and parse_date(sid, date_order) is None:
-                last_station = sid
-                key = sid
-            elif last_station is not None:
-                key = last_station
-                inherited_station[line_no] = last_station
-        if key not in groups:
-            groups[key] = []
-            order_keys.append(key)
-        groups[key].append((line_no, fields))
-
     stations = []
-    for key in order_keys:
-        station_repairs = [r for r in repairs if any(r["row_id"] == ln for ln, _ in groups[key])]
-        for r in station_repairs:
-            if r["row_id"] in inherited_station:
-                r["reason"] += f" Station ID inherited from preceding row ({inherited_station[r['row_id']]})."
+    for key, group in groups.items():
         stations.append(_build_table_station(
-            names, groups[key], kind, filename, None if key == "__single__" else key,
-            date_idx, date_order, station_repairs, len(order_keys) > 1,
+            names, group, kind, filename, None if key == "__single__" else key,
+            date_idx, date_order, group_repairs[key], len(groups) > 1,
         ))
 
     # Annual series written as dated tables (e.g. "date,tmin" with one row per year).
@@ -723,6 +706,60 @@ def _dedupe_station_names(stations: List[Dict[str, Any]]) -> None:
             st["name"] = f"{st['name']} ({st['stationCode']})"
 
 
+def _numeric_column(
+    body: List[Tuple[int, List[str]]], ci: int, name: str, is_noaa: bool,
+    dropped: set, cleanups: Dict[str, Any], first_seen: Dict[str, Dict[str, Tuple[int, int]]],
+) -> Optional[List[Optional[float]]]:
+    """Convert once while testing the 80% rule. Discard tentative cleanups for text."""
+    upper = name.upper()
+    trace = upper in TRACE_COLUMNS
+    sentinels = NOAA_NUMERIC_SENTINELS if is_noaa else GENERIC_NUMERIC_SENTINELS
+    values: List[Optional[float]] = [None] * len(body)
+    counts: Dict[str, int] = {}
+    first = {}
+    valid = invalid = 0
+    for i, (_, fields) in enumerate(body):
+        raw = fields[ci]
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+        if value is not None and math.isfinite(value):
+            valid += 1
+            # All sentinel magnitudes are at least 999, with a 1e-9 tolerance.
+            if -998 < value < 998 or not _is_sentinel(value, sentinels):
+                values[i] = value
+                continue
+            reason = "sentinels_scrubbed"
+        elif raw.lower() in MISSING_TEXT:
+            reason = "missing_text"
+        elif trace and raw.upper() == "T":
+            values[i] = 0.0
+            reason = "trace_values"
+        else:
+            invalid += 1
+            reason = "non_numeric_values"
+
+        # Dropped rows influence type detection but never the cleanup report.
+        if i not in dropped:
+            if reason not in counts:
+                first[reason] = (i, ci)
+            counts[reason] = counts.get(reason, 0) + 1
+
+    if valid + invalid:
+        if valid < 4 * invalid:
+            return None
+    elif not (is_noaa and upper in NOAA_ELEMENTS):
+        return None
+    for reason, count in counts.items():
+        positions = first_seen[reason]
+        positions[name] = min(positions.get(name, first[reason]), first[reason])
+        cleanups[reason][name] = cleanups[reason].get(name, 0) + count
+    return values
+
+
 def _build_table_station(
     names: List[str],
     body: List[Tuple[int, List[str]]],
@@ -744,88 +781,62 @@ def _build_table_station(
         "non_numeric_values": {},
     }
     is_noaa = kind == "noaa_daily"
-    sentinels = NOAA_NUMERIC_SENTINELS if is_noaa else GENERIC_NUMERIC_SENTINELS
-
     date_name = names[date_idx] if date_idx is not None else None
     text_cols = {n for n in names if n.upper() in NOAA_META_COLUMNS or n.upper().endswith("_ATTRIBUTES")}
-
-    # First pass: decide which columns are numeric (>= 80% of non-missing parse).
-    numeric_cols = set()
-    for ci, n in enumerate(names):
-        if n == date_name or n in text_cols:
-            continue
-        vals = [f[ci] for _, f in body if f[ci].strip().lower() not in MISSING_TEXT]
-        if n.upper() in TRACE_COLUMNS:
-            vals = [v for v in vals if v.strip().upper() != "T"]
-        if not vals:
-            # An all-empty NOAA element (e.g. TAVG in early years) is still numeric.
-            if is_noaa and n.upper() in NOAA_ELEMENTS:
-                numeric_cols.add(n)
+    dropped = set()
+    dates = []
+    if date_idx is not None:
+        seen_dates = set()
+        for i, (_, fields) in enumerate(body):
+            iso = _iso_date(fields[date_idx], date_order)
+            if iso is None:
+                cleanups["unparseable_dates"] += 1
+                dropped.add(i)
+            elif iso in seen_dates:
+                cleanups["duplicate_dates"] += 1
+                dropped.add(i)
             else:
-                text_cols.add(n)
+                seen_dates.add(iso)
+                dates.append(iso)
+
+    # Keep columns until metadata is complete so unit inference can reuse them.
+    columns: Dict[str, List[Any]] = {}
+    if date_name is not None:
+        columns[date_name] = dates
+    numeric_cols = set()
+    first_seen = {k: {} for k, v in cleanups.items() if isinstance(v, dict)}
+    for ci, n in enumerate(names):
+        if n == date_name:
             continue
-        ok = sum(_looks_numeric(v) for v in vals)
-        if ok / len(vals) >= 0.8:
+        values = None
+        if n not in text_cols:
+            values = _numeric_column(body, ci, n, is_noaa, dropped, cleanups, first_seen)
+        if values is not None:
             numeric_cols.add(n)
         else:
             text_cols.add(n)
+            values = [None if f[ci].lower() in MISSING_TEXT else f[ci] for _, f in body]
+        columns[n] = [v for i, v in enumerate(values) if i not in dropped] if dropped else values
 
-    rows: List[Dict[str, Any]] = []
-    row_lines: List[int] = []
-    seen_dates = set()
-    for line_no, fields in body:
-        row: Dict[str, Any] = {}
-        if date_name is not None:
-            d = parse_date(fields[date_idx], date_order)
-            if d is None:
-                cleanups["unparseable_dates"] += 1
-                continue
-            iso = d.isoformat()
-            if iso in seen_dates:
-                cleanups["duplicate_dates"] += 1
-                continue
-            seen_dates.add(iso)
-            row[date_name] = iso
-        for ci, n in enumerate(names):
-            if n == date_name:
-                continue
-            raw = fields[ci].strip()
-            if n in text_cols:
-                row[n] = None if raw.lower() in MISSING_TEXT else raw
-                continue
-            if raw.lower() in MISSING_TEXT:
-                if raw:
-                    cleanups["missing_text"][n] = cleanups["missing_text"].get(n, 0) + 1
-                row[n] = None
-                continue
-            if raw.upper() == "T" and n.upper() in TRACE_COLUMNS:
-                cleanups["trace_values"][n] = cleanups["trace_values"].get(n, 0) + 1
-                row[n] = 0.0
-                continue
-            v = _to_float(raw)
-            if v is None:
-                cleanups["non_numeric_values"][n] = cleanups["non_numeric_values"].get(n, 0) + 1
-                row[n] = None
-                continue
-            if _is_sentinel(v, sentinels):
-                cleanups["sentinels_scrubbed"][n] = cleanups["sentinels_scrubbed"].get(n, 0) + 1
-                row[n] = None
-                continue
-            row[n] = v
-        rows.append(row)
-        row_lines.append(line_no)
+    # A generated suffix may collide with a literal header ("x,x,x_1").
+    # Text takes precedence, and warnings follow first occurrence in row order.
+    for reason, positions in first_seen.items():
+        counts = cleanups[reason]
+        cleanups[reason] = {n: counts[n] for n in sorted(counts.keys() - text_cols, key=positions.__getitem__)}
 
-    if date_name is not None:
-        order = sorted(range(len(rows)), key=lambda i: rows[i][date_name])
-        if order != list(range(len(rows))):
-            warnings.append("Rows were not in date order and have been sorted.")
-            rows = [rows[i] for i in order]
+    row_lines = [ln for i, (ln, _) in enumerate(body) if i not in dropped] if repairs else []
+    if dates and any(a > b for a, b in zip(dates, islice(dates, 1, None))):
+        warnings.append("Rows were not in date order and have been sorted.")
+        order = sorted(range(len(dates)), key=dates.__getitem__)
+        for n, column in columns.items():
+            columns[n] = [column[i] for i in order]
+        dates = columns[date_name]
+        if repairs:
             row_lines = [row_lines[i] for i in order]
-
-    # Attach the row index of each repair in the cleaned table.
-    line_to_index = {ln: i for i, ln in enumerate(row_lines)}
-    for r in repairs:
-        r["index"] = line_to_index.get(r["row_id"])
+    if repairs:
+        line_to_index = {ln: i for i, ln in enumerate(row_lines)}
+        for r in repairs:
+            r["index"] = line_to_index.get(r["row_id"])
 
     if cleanups["unparseable_dates"]:
         warnings.append(f"{cleanups['unparseable_dates']} row(s) without a valid date were dropped.")
@@ -841,7 +852,7 @@ def _build_table_station(
     # Units.
     source_units: Dict[str, Any]
     if is_noaa:
-        source_units = infer_source_units({n: [r.get(n) for r in rows] for n in numeric_cols})
+        source_units = infer_source_units({n: columns[n] for n in numeric_cols})
     else:
         source_units = {"system": "unknown", "confidence": "default", "evidence": []}
 
@@ -851,8 +862,7 @@ def _build_table_station(
         if n.upper().endswith("_ATTRIBUTES"):
             base = n[: -len("_ATTRIBUTES")]
             cnt = 0
-            for r in rows:
-                attr = r.get(n)
+            for attr in columns[n]:
                 if attr:
                     parts = attr.split(",")
                     if len(parts) > 1 and parts[1].strip():
@@ -888,11 +898,11 @@ def _build_table_station(
             "kind": kind_,
             "unit": unit,
             "numeric": n in numeric_cols,
-            "observed": sum(1 for r in rows if r.get(n) is not None),
+            "observed": len(columns[n]) - columns[n].count(None),
         })
 
     # Identity.
-    noaa_name = next((r.get("NAME") for r in rows if r.get("NAME")), None)
+    noaa_name = next((v for v in columns.get("NAME", []) if v), None)
     if noaa_name:
         name = short_station_name(noaa_name)
     else:
@@ -901,7 +911,8 @@ def _build_table_station(
     if multi and not station_code:
         sid = f"{sid}-unassigned"
 
-    dates = [r[date_name] for r in rows] if date_name else []
+    body.clear()
+    rows = [dict(zip(columns, values)) for values in zip(*columns.values())]
     date_range = None
     if dates:
         date_range = {
@@ -1017,13 +1028,14 @@ def parse_delimited_text(
         raise ValueError("No file contents provided.")
     text = text.lstrip("﻿")
     numbered = _data_lines(text)
-    if not numbered:
+    sample = list(islice(numbered, 50))
+    if not sample:
         raise ValueError(f"{filename}: the file contains no data rows.")
 
-    delim = _detect_delimiter([ln for _, ln in numbered]) if delimiter == "auto" else delimiter
+    delim = _detect_delimiter([ln for _, ln in sample]) if delimiter == "auto" else delimiter
     if delim in ("\\t", "tab"):
         delim = "\t"
-    records = _split_lines(numbered, delim)
+    records = _split_lines(chain(sample, numbered), delim)
 
     if format_mode in ("auto", "annual_series"):
         annual = _try_annual_series(records)
