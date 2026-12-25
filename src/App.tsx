@@ -18,8 +18,9 @@ const SAVE_DEBOUNCE_MS = 1200;
 function Workspace() {
   const { state } = useStore();
   const scope = useScope();
-  const quality = useQualityAll(state.stations, scope.yearStart, scope.yearEnd, state.settings.units);
   const tab = state.settings.tab;
+  const visible = tab !== 'quality' ? null : scope.isCompare ? 'all' : scope.station?.id ?? null;
+  const quality = useQualityAll(state.stations, scope.yearStart, scope.yearEnd, state.settings.units, visible);
   return (
     <QualityContext.Provider value={quality}>
       <WorkspaceHeader shiftedStations={quality.shifted} />

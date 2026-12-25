@@ -6,7 +6,7 @@
 // currently need and drop stale ones; requests superseded before they start
 // are cancelled in the worker.
 
-import type { BootStage, FromWorker, ToWorker } from './protocol';
+import type { BootStage, FromWorker, Priority, ToWorker } from './protocol';
 
 export type EnginePhase = 'booting' | 'ready' | 'error';
 
@@ -87,19 +87,24 @@ class ClimateClient {
     return new Promise((resolve) => this.readyWaiters.push(resolve));
   }
 
-  call<T>(fn: string, payload: unknown, scope = ''): Call<T> {
+  call<T>(fn: string, payload: unknown, scope = '', priority: Priority = 'normal'): Call<T> {
     this.start();
     const id = this.nextId++;
     const promise = new Promise<T>((resolve, reject) => {
       this.pending.set(id, { scope, resolve: resolve as (v: unknown) => void, reject });
     });
     this.setStatus({ busy: this.pending.size });
-    this.send({ type: 'call', id, scope, fn, payload: JSON.stringify(payload ?? {}) });
+    this.send({ type: 'call', id, scope, fn, payload: JSON.stringify(payload ?? {}), priority });
     return { id, scope, promise };
   }
 
   cancel(id: number): void {
     if (this.pending.has(id)) this.send({ type: 'cancel', ids: [id] });
+  }
+
+  /** Change the priority of a request that may still be waiting in the worker. */
+  prioritize(id: number, priority: Priority): void {
+    if (this.pending.has(id)) this.send({ type: 'prioritize', id, priority });
   }
 
   private send(msg: ToWorker): void {

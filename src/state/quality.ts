@@ -45,8 +45,22 @@ export interface QualityAll {
 
 export const QualityContext = createContext<QualityAll>({ byStation: {}, shifted: {} });
 
-export function useQualityAll(stations: StationMeta[], yearStart: number, yearEnd: number, units: UnitSystem): QualityAll {
-  const requests = stations.map((s) => qualityRequest(s, stations, yearStart, yearEnd, units));
+/**
+ * Quality checks for every station. `visible` is the station whose result is
+ * on screen ('all' for Compare All, null on other tabs); the rest are
+ * computed in the background, after any visible analysis.
+ */
+export function useQualityAll(
+  stations: StationMeta[],
+  yearStart: number,
+  yearEnd: number,
+  units: UnitSystem,
+  visible: string | null,
+): QualityAll {
+  const requests = stations.map((s): AnalysisRequest => ({
+    ...qualityRequest(s, stations, yearStart, yearEnd, units),
+    priority: visible === 'all' || visible === s.id ? 'normal' : 'low',
+  }));
   const results = useAnalyses<QualityResult>(requests);
   const key = results.map((r, i) => `${requests[i].scope}:${r.data ? 1 : 0}:${r.stale ? 1 : 0}`).join('|');
   return useMemo(() => {
