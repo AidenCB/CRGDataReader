@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 // Module Web Worker hosting the Python climate engine (python/crg_climate)
-// on Pyodide. Requests are processed one at a time, in order; a request that
-// is cancelled before it starts is skipped.
+// on Pyodide. Requests are processed one at a time, in order, except that
+// 'normal' analyses overtake queued 'low' ones (never a station change); a
+// request that is cancelled before it starts is skipped.
 
 import type { BootStage, FromWorker, ToWorker } from './protocol';
 
@@ -26,6 +27,12 @@ interface PyodideApi {
 declare const self: DedicatedWorkerGlobalScope;
 
 type Job = Extract<ToWorker, { type: 'call' }>;
+
+/**
+ * Calls that leave the engine's stations unchanged, given station ids rather
+ * than inline station objects. Nothing is reordered across any other call.
+ */
+const READ_ONLY = new Set(['api_quality', 'api_index_and_trends', 'api_cycles', 'api_compare_all']);
 
 const queue: Job[] = [];
 const cancelled = new Set<number>();
@@ -98,10 +105,18 @@ function schedule(): void {
   setTimeout(drainOne, 0);
 }
 
+/** Remove and return the first 'normal' job ahead of the next barrier, else the oldest job. */
+function takeNext(): Job | undefined {
+  for (let i = 0; i < queue.length && READ_ONLY.has(queue[i].fn); i++) {
+    if (queue[i].priority === 'normal') return queue.splice(i, 1)[0];
+  }
+  return queue.shift();
+}
+
 function drainOne(): void {
   draining = false;
   if (!api) return;
-  const job = queue.shift();
+  const job = takeNext();
   if (!job) return;
   if (cancelled.has(job.id)) {
     cancelled.delete(job.id);
@@ -140,6 +155,9 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
   } else if (msg.type === 'call') {
     queue.push(msg);
     schedule();
+  } else if (msg.type === 'prioritize') {
+    const job = queue.find((j) => j.id === msg.id);
+    if (job) job.priority = msg.priority;
   } else if (msg.type === 'cancel') {
     for (const id of msg.ids) if (queue.some((j) => j.id === id)) cancelled.add(id);
   }
