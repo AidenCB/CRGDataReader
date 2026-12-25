@@ -18,8 +18,8 @@ export interface EngineStatus {
 }
 
 export class CancelledError extends Error {
-  constructor() {
-    super('Request superseded');
+  constructor(message = 'Request superseded') {
+    super(message);
     this.name = 'CancelledError';
   }
 }
@@ -50,6 +50,7 @@ class ClimateClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private listeners = new Set<() => void>();
+  private restartListeners = new Set<() => void>();
   private status: EngineStatus = { phase: 'booting', stage: 'runtime', busy: 0, error: null };
   private readyWaiters: (() => void)[] = [];
 
@@ -66,14 +67,21 @@ class ClimateClient {
     this.send({ type: 'init', pythonBase });
   }
 
-  /** Tear down and boot again (after a boot failure). */
+  /** Tear down and boot again (after a boot failure or crash). */
   restart(): void {
     this.worker?.terminate();
     this.worker = null;
-    this.failAll(new EngineError('The analysis engine restarted.'));
+    this.failAll(new CancelledError('The analysis engine restarted.'));
     this.setStatus({ phase: 'booting', stage: 'runtime', busy: 0, error: null });
     this.start();
+    // Notify listeners synchronously so station state is re-queued ahead of analysis retries.
+    this.restartListeners.forEach((fn) => fn());
   }
+
+  onRestart = (fn: () => void): (() => void) => {
+    this.restartListeners.add(fn);
+    return () => this.restartListeners.delete(fn);
+  };
 
   getStatus = (): EngineStatus => this.status;
 

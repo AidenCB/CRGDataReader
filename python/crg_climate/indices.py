@@ -132,6 +132,14 @@ def _resolve_temperature_threshold(index_type: str, threshold: Any, display_unit
         raise ValueError("Percentile must be between 0 and 100.")
     if mode == "fixed":
         out["unit"] = _norm_temp_unit(t.get("unit"), display_unit)
+    baseline = t.get("baseline")
+    if baseline is not None:
+        if mode != "percentile":
+            raise ValueError("A baseline period only applies to percentile thresholds.")
+        b0, b1 = (int(y) for y in baseline)
+        if b1 < b0:
+            raise ValueError("The baseline must end in or after the year it starts.")
+        out["baseline"] = (b0, b1)
     return out
 
 
@@ -266,7 +274,9 @@ def compute_annual_index(
     threshold:
         * ``hot``/``cold``: ``None`` (95th / 5th percentile), a number
           (percentile), ``{"mode": "percentile", "value": 90}`` or
-          ``{"mode": "fixed", "value": 90, "unit": "°F"}``.
+          ``{"mode": "fixed", "value": 90, "unit": "°F"}``. A percentile is
+          taken over the analysis range unless ``"baseline": [1981, 2010]``
+          names a fixed reference period (which may lie outside that range).
         * ``heavy``/``storm5``: ``None`` (1.0 in / 3.0 in), a number in the
           display unit, or ``{"value": 25.5, "unit": "mm"}``.
     source_units:
@@ -341,12 +351,20 @@ def compute_annual_index(
 
     if index_type in ("hot", "cold"):
         t = _resolve_temperature_threshold(index_type, threshold, disp_t)
-        pool = arr[in_range & np.isfinite(arr)]
+        p0, p1 = t.get("baseline", (y0, y1))
+        in_pool = in_range
+        if "baseline" in t:
+            in_pool = np.zeros(arr.size, dtype=bool)
+            for s in cal.year_slices(max(p0, cal.first.year), min(p1, cal.last.year)).values():
+                in_pool[s] = True
+        pool = arr[in_pool & np.isfinite(arr)]
         if pool.size == 0:
-            raise ValueError(f"No valid {variable} values in {y0}-{y1}.")
+            raise ValueError(f"No valid {variable} values in {p0}-{p1}.")
         if t["mode"] == "percentile":
             cut_src = float(np.percentile(pool, t["value"]))
-            notes.append(f"Cutoff is the {t['value']:g}th percentile of {pool.size} daily {variable} values ({y0}-{y1}).")
+            notes.append(f"Cutoff is the {t['value']:g}th percentile of {pool.size} daily {variable} values ({p0}-{p1}).")
+            if "baseline" in t and (p0 < cal.first.year or p1 > cal.last.year):
+                notes.append(f"The record ({cal.first.year}-{cal.last.year}) does not cover the whole baseline.")
         else:
             cut_src = float(convert_temperature(t["value"], t["unit"], src_t))
         cut_disp = float(convert_temperature(cut_src, src_t, disp_t))
@@ -355,6 +373,7 @@ def compute_annual_index(
             "value": clean_float(cut_disp), "unit": disp_t,
             "source_value": clean_float(cut_src), "source_unit": src_t,
             "comparison": ">" if index_type == "hot" else "<",
+            "baseline": list(t["baseline"]) if "baseline" in t else None,
         }
         for y in years:
             if not year_ok[y]:

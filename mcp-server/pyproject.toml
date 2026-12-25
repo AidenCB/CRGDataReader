@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crg-climate-mcp"
+version = "0.1.0"
+description = "Local, read-only MCP server that lets AI agents run the DataReader climate engine."
+requires-python = ">=3.10"
+dependencies = ["crg-climate", "mcp>=2.3,<3"]
+
+[project.scripts]
+crg-climate-mcp = "crg_climate_mcp.server:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+# Only accept releases that have been public for a while. Move this date to update.
+[tool.uv]
+exclude-newer = "2026-12-02T05:00:00Z"
+
+# crg-climate is not on PyPI. Always take it from this repo.
+[tool.uv.sources]
+crg-climate = { path = "../python", editable = true }
+
+[tool.setuptools]
+packages = ["crg_climate_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

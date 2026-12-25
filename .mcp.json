@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "crg-climate": {
+      "command": "uv",
+      "args": [
+        "run", "--quiet", "--locked", "--no-dev",
+        "--project", "mcp-server",
+        "crg-climate-mcp",
+        "--data-dir", "${CRG_DATA_DIR:-../data/CRGData}"
+      ]
+    }
+  }
+}

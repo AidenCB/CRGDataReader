@@ -39,11 +39,26 @@ function Workspace() {
  * revision once the engine holds the new table, so every analysis keyed on
  * that revision recomputes.
  */
-function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; id: string; dateRange: StationMeta['dateRange'] }) => void) {
+export function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; id: string; dateRange: StationMeta['dateRange'] }) => void) {
   const sent = useRef(new Map<string, SheetSnapshot>());
+  /** Stations with an edit the engine has not confirmed; a restart must send these again. */
+  const unconfirmed = useRef(new Set<string>());
   const timers = useRef(new Map<string, number>());
   const latest = useRef(state);
   latest.current = state;
+
+  const sendEdit = (st: StationMeta, doc: SheetDoc) => {
+    const snap = doc.current;
+    sent.current.set(st.id, snap);
+    unconfirmed.current.add(st.id);
+    syncStation(st, doc).then(
+      (res) => {
+        if (sent.current.get(st.id) === snap) unconfirmed.current.delete(st.id);
+        dispatch({ type: 'synced', id: st.id, dateRange: res.dateRange });
+      },
+      () => undefined,
+    );
+  };
 
   const flush = (id: string) => {
     const t = timers.current.get(id);
@@ -54,11 +69,7 @@ function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; id: stri
     if (!st || !doc) return;
     const prev = sent.current.get(id);
     if (prev && prev.rows === doc.current.rows && prev.columns === doc.current.columns) return;
-    sent.current.set(id, doc.current);
-    syncStation(st, doc).then(
-      (res) => dispatch({ type: 'synced', id, dateRange: res.dateRange }),
-      () => undefined,
-    );
+    sendEdit(st, doc);
   };
 
   useEffect(() => {
@@ -76,7 +87,11 @@ function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; id: stri
       if (t !== undefined) window.clearTimeout(t);
       timers.current.set(st.id, window.setTimeout(() => flush(st.id), SYNC_DEBOUNCE_MS));
     }
-    for (const id of [...sent.current.keys()]) if (!state.sheets[id]) sent.current.delete(id);
+    for (const id of [...sent.current.keys()]) {
+      if (state.sheets[id]) continue;
+      sent.current.delete(id);
+      unconfirmed.current.delete(id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.sheets, state.stations]);
 
@@ -85,6 +100,24 @@ function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; id: stri
     if (state.settings.tab !== 'sheet') for (const id of [...timers.current.keys()]) flush(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.settings.tab]);
+
+  // After a worker restart, re-populate every loaded station in the fresh Python cache
+  // before any retried analysis calls run.
+  useEffect(() => {
+    return climate.onRestart(() => {
+      for (const t of timers.current.values()) window.clearTimeout(t);
+      timers.current.clear();
+      for (const st of latest.current.stations) {
+        const doc = latest.current.sheets[st.id];
+        if (!doc) continue;
+        const prev = sent.current.get(st.id);
+        const synced = prev && prev.rows === doc.current.rows && prev.columns === doc.current.columns;
+        if (synced && !unconfirmed.current.has(st.id)) void syncStation(st, doc).catch(() => undefined);
+        else sendEdit(st, doc);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return {
     markSent(id: string, snap: SheetSnapshot) {

@@ -2,8 +2,7 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call: # deploy.yml runs these checks on main before it deploys
   workflow_dispatch:
 
 permissions:
@@ -40,6 +39,26 @@ jobs:
         working-directory: python
         run: python -m pytest
 
+  mcp:
+    name: MCP server
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.11'
+          enable-cache: true
+          cache-dependency-glob: mcp-server/uv.lock
+
+      - name: Test
+        run: uv run --locked --project mcp-server pytest mcp-server/tests
+
   web:
     name: Web
     runs-on: ubuntu-latest
@@ -59,13 +78,15 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      # The two halves of `npm run build`, side by side. Both always finish, so
-      # one run reports type errors and bundling errors together.
-      - name: Typecheck and build
+      # The unit tests and the two halves of `npm run build`, side by side. All
+      # of them always finish, so one run reports every kind of failure together.
+      - name: Typecheck, unit test and build
         run: |
           npm run typecheck & typecheck=$!
           npx --no-install vite build & build=$!
+          npm run test:web & unit=$!
           status=0
           wait "$typecheck" || { echo "::error::Typecheck failed"; status=1; }
           wait "$build" || { echo "::error::Vite build failed"; status=1; }
+          wait "$unit" || { echo "::error::Unit tests failed"; status=1; }
           exit "$status"
