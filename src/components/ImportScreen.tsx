@@ -24,7 +24,20 @@ interface Pending {
   error: string | null;
 }
 
+/** The preview parse the engine ran last, so its cached station is exactly `result`. */
+interface EngineParse {
+  source: SourceText;
+  key: string;
+  result: Promise<ParseResult>;
+}
+
 const ACCEPT = '.csv,.txt,.tsv,.dat,.xlsx,.xls';
+
+/** Options for a non-NOAA parse; a chosen date column is renamed to DATE. */
+function withDateColumn(base: ImportOptions, dateCol: string): ImportOptions {
+  const mapped = base.format_mode === 'generic' && dateCol && dateCol !== 'DATE';
+  return mapped ? { ...base, column_mapping: { [dateCol]: 'DATE' } } : base;
+}
 
 function stem(name: string): string {
   return name.replace(/\.[^.]+$/, '');
@@ -83,6 +96,18 @@ export function ImportScreen() {
   sheetsRef.current = state.sheets;
   const stationsRef = useRef(stations);
   stationsRef.current = stations;
+  // Dropped whenever the engine's cached copy may no longer match it.
+  const engineParse = useRef<EngineParse | null>(null);
+  const sourceColumnsFor = useRef<{ source: SourceText; key: string; columns: string[] } | null>(null);
+
+  useEffect(
+    () =>
+      climate.subscribe(() => {
+        // A failed engine restarts with an empty station cache.
+        if (climate.getStatus().phase === 'error') engineParse.current = null;
+      }),
+    [],
+  );
 
   const baseOptions = useCallback(
     (fmt: FormatChoice = format): ImportOptions => ({ format_mode: fmt, delimiter, date_order: dateOrder }),
@@ -104,9 +129,12 @@ export function ImportScreen() {
   const parseAll = useCallback(async (sources: SourceText[], opts: ImportOptions) => {
     const parsed: ParsedFile[] = [];
     const errs: string[] = [];
+    const reusable = engineParse.current;
+    engineParse.current = null;
     for (const s of sources) {
       try {
-        parsed.push({ filename: s.name, result: await parseText(s.text, s.name, opts) });
+        const reuse = s === sources[0] && reusable?.source === s && reusable.key === JSON.stringify(opts);
+        parsed.push({ filename: s.name, result: await (reuse ? reusable.result : parseText(s.text, s.name, opts)) });
       } catch (e) {
         errs.push(`${s.name}: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -138,6 +166,18 @@ export function ImportScreen() {
     [format, parseAll, baseOptions, adopt],
   );
 
+  const parsePreview = useCallback((source: SourceText, opts: ImportOptions): Promise<ParseResult> => {
+    const key = JSON.stringify(opts);
+    const last = engineParse.current;
+    if (last?.source === source && last.key === key) return last.result;
+    const entry: EngineParse = { source, key, result: parseText(source.text, source.name, opts) };
+    engineParse.current = entry;
+    entry.result.catch(() => {
+      if (engineParse.current === entry) engineParse.current = null;
+    });
+    return entry.result;
+  }, []);
+
   // Live preview for non-NOAA formats.
   const pendingSources = pending?.sources;
   const pendingDateCol = pending?.dateCol ?? '';
@@ -147,13 +187,22 @@ export function ImportScreen() {
     const first = pendingSources[0];
     (async () => {
       try {
+        const base = baseOptions();
+        const opts = withDateColumn(base, pendingDateCol);
         let sourceColumns: string[] = [];
         if (format !== 'annual_series') {
-          const raw = await parseText(first.text, first.name, baseOptions());
-          sourceColumns = raw.stations[0]?.columns.map((c) => c.name) ?? [];
+          // Header names come from the unmapped parse, which is also the preview unless a column is mapped.
+          const key = JSON.stringify(base);
+          let known = sourceColumnsFor.current;
+          if (known?.source !== first || known.key !== key) {
+            const raw = await parsePreview(first, base);
+            known = { source: first, key, columns: raw.stations[0]?.columns.map((c) => c.name) ?? [] };
+            if (!alive) return;
+            sourceColumnsFor.current = known;
+          }
+          sourceColumns = known.columns;
         }
-        const mapping = format === 'generic' && pendingDateCol && pendingDateCol !== 'DATE' ? { [pendingDateCol]: 'DATE' } : undefined;
-        const res: ParseResult = await parseText(first.text, first.name, { ...baseOptions(), column_mapping: mapping });
+        const res = await parsePreview(first, opts);
         const st = res.stations[0] ?? null;
         if (!alive) return;
         setPending((p) => {
@@ -171,17 +220,22 @@ export function ImportScreen() {
     return () => {
       alive = false;
     };
-  }, [pendingSources, pendingDateCol, format, baseOptions]);
+  }, [pendingSources, pendingDateCol, format, baseOptions, parsePreview]);
+
+  const closePending = () => {
+    setPending(null);
+    engineParse.current = null;
+    sourceColumnsFor.current = null;
+  };
 
   const commitPending = async () => {
     if (!pending) return;
     setWorking('Adding stations…');
     try {
-      const mapping = format === 'generic' && pending.dateCol && pending.dateCol !== 'DATE' ? { [pending.dateCol]: 'DATE' } : undefined;
-      const { parsed, errs } = await parseAll(pending.sources, { ...baseOptions(), column_mapping: mapping });
+      const { parsed, errs } = await parseAll(pending.sources, withDateColumn(baseOptions(), pending.dateCol));
       await adopt(parsed, { primaryColumn: pending.valueCol || null, valueUnit: pending.unit.trim() || null });
       setErrors(errs);
-      setPending(null);
+      closePending();
     } finally {
       setWorking(null);
     }
@@ -229,6 +283,7 @@ export function ImportScreen() {
   };
   const remove = (id: string) => {
     dispatch({ type: 'removeStation', id });
+    engineParse.current = null;
     void climate.call('api_clear_cache', { station_ids: [id] }, `clear:${id}`).promise.catch(() => undefined);
   };
 
@@ -478,7 +533,7 @@ export function ImportScreen() {
                       {pending.preview ? ` · ${pending.preview.rows.length.toLocaleString('en-US')} rows` : ''}
                     </span>
                     <span className="btn-group">
-                      <button type="button" className="btn-outline sm" onClick={() => setPending(null)}>
+                      <button type="button" className="btn-outline sm" onClick={closePending}>
                         Cancel
                       </button>
                       <button type="button" className="btn-maroon sm" disabled={!pending.preview || !!working} onClick={() => void commitPending()}>
