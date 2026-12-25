@@ -239,7 +239,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   // ---------- editing ----------
   const startEdit = (initial?: string) => {
     if (!activeRow || !activeCol) return;
-    setEditing({ r: active.r, c: active.c, text: initial ?? editText(activeCol, activeRow.c[activeCol.key] ?? null), typed: initial !== undefined });
+    setEditing({ r: active.r, c: active.c, text: initial ?? editText(activeRow.c[activeCol.key] ?? null), typed: initial !== undefined });
     scrollIntoView(active);
   };
 
@@ -338,8 +338,10 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     if (res.changed || res.addedCount) commit({ rows: res.nextRows, edited: res.edited }, { nextRowId: res.nextRowId });
     say(
       `Pasted ${fmtInt(res.changed)} cell${res.changed === 1 ? '' : 's'}${res.addedCount ? ` (${res.addedCount} new row${res.addedCount === 1 ? '' : 's'})` : ''}.` +
-        (res.invalid ? ` ${fmtInt(res.invalid)} value${res.invalid === 1 ? '' : 's'} did not match the column type and ${res.invalid === 1 ? 'was' : 'were'} skipped.` : ''),
-      res.invalid > 0,
+        (res.invalid ? ` ${fmtInt(res.invalid)} value${res.invalid === 1 ? '' : 's'} did not match the column type and ${res.invalid === 1 ? 'was' : 'were'} skipped.` : '') +
+        (res.hiddenRows ? ` ${fmtInt(res.hiddenRows)} row${res.hiddenRows === 1 ? '' : 's'} did not fit in the filtered view and ${res.hiddenRows === 1 ? 'was' : 'were'} not pasted; choose All to paste past the last row.` : '') +
+        (res.hiddenCols ? ` ${fmtInt(res.hiddenCols)} column${res.hiddenCols === 1 ? '' : 's'} past the last column ${res.hiddenCols === 1 ? 'was' : 'were'} not pasted.` : ''),
+      res.invalid > 0 || res.hiddenRows > 0 || res.hiddenCols > 0,
     );
   };
 
@@ -661,7 +663,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   };
 
   const activeAddr = activeRow && activeCol ? `${colLetter(active.c)}${rowPos.get(activeRow.id) ?? active.r + 1}` : '—';
-  const activeValue = activeRow && activeCol ? editText(activeCol, activeRow.c[activeCol.key] ?? null) : '';
+  const activeValue = activeRow && activeCol ? editText(activeRow.c[activeCol.key] ?? null) : '';
   const barValue = editing ? editing.text : barDraft ?? activeValue;
 
   return (

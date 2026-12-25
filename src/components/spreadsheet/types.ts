@@ -117,6 +117,10 @@ export interface PasteResult {
   changed: number;
   addedCount: number;
   invalid: number;
+  /** Clipboard rows past the end of a filtered view, which were not pasted. */
+  hiddenRows: number;
+  /** Clipboard columns past the last column, which were not pasted. */
+  hiddenCols: number;
   nextSelection: Selection | null;
 }
 
@@ -142,6 +146,8 @@ export function applyPaste(params: {
   const changes: { rowId: number; colKey: string; value: CellValue }[] = [];
   let invalid = 0;
   let added: SheetRow[] = [];
+  let hiddenRows = 0;
+  let hiddenCols = 0;
   let nextRowId = params.nextRowId;
   let nextSelection: Selection | null = null;
 
@@ -161,6 +167,8 @@ export function applyPaste(params: {
     const r0 = R.r0;
     const c0 = R.c0;
     const needed = r0 + grid.length - view.length;
+    if (needed > 0 && filter !== 'all') hiddenRows = needed;
+    hiddenCols = Math.max(0, c0 + grid.reduce((n, line) => Math.max(n, line.length), 0) - cols.length);
     if (needed > 0 && filter === 'all') {
       added = Array.from({ length: needed }, () => {
         const c: Record<string, CellValue> = {};
@@ -209,5 +217,5 @@ export function applyPaste(params: {
     return diff ? { ...r, c: { ...r.c, ...m } } : r;
   });
 
-  return { nextRows, edited, nextRowId, changed, addedCount: added.length, invalid, nextSelection };
+  return { nextRows, edited, nextRowId, changed, addedCount: added.length, invalid, hiddenRows, hiddenCols, nextSelection };
 }

@@ -25,7 +25,8 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, annual_grid, clean_float, days_in_year, to_list
+from ._util import DailyCalendar, annual_grid, clean_float, days_in_year, find_column, to_list
+from .indices import ANNUAL_VARIABLES
 
 __all__ = ["compute_coverage", "homogeneity_check", "pettitt_test", "snht_test", "snht_critical_value"]
 
@@ -129,6 +130,10 @@ def compute_coverage(
                 if reason is None:
                     reason = "no data" if observed == 0 else f"missing data ({observed} of {expected} days valid, {frac:.0%})"
                 excluded.append({"year": y, "reason": reason, "observed": observed, "fraction": round(frac, 6)})
+        # Report "tmax" as TMAX: that is the variable the indices read from it.
+        canonical = var.upper()
+        if canonical in ANNUAL_VARIABLES and find_column(rows, canonical) == var:
+            var = canonical
         out_vars[var] = {
             "overall_completeness": round(100.0 * observed_total / span_total, 3) if span_total else 0.0,
             "observed_days": observed_total,
@@ -324,7 +329,7 @@ def homogeneity_check(
         "post_mean": clean_float(post_mean),
         "delta": clean_float(post_mean - pre_mean),
         "pettitt_k": pet["K"],
-        "pettitt_p": clean_float(pet["p_value"]),
+        "pettitt_p": clean_float(pet["p_value"], None),
         "snht_t0": clean_float(snht["T0"]),
         "snht_critical": clean_float(snht["critical"]),
         "alpha": alpha,

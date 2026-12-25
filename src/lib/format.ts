@@ -1,4 +1,4 @@
-import type { IndexType, Num, Significance, UnitSystem } from '../types';
+import type { Coverage, IndexType, Num, Significance, UnitSystem } from '../types';
 
 export const EN_DASH = '–';
 export const MINUS = '−';
@@ -79,12 +79,18 @@ export function tidy(v: number, maxDigits = 2): string {
   return String(Number(v.toFixed(maxDigits)));
 }
 
-export function ordinal(n: number): string {
+/** "st", "nd", "rd" or "th" for a number shown with up to two decimals. */
+export function ordinalSuffix(n: number): string {
   const v = Math.round(n * 100) / 100;
-  if (!Number.isInteger(v)) return `${v}th`;
+  if (!Number.isInteger(v)) return 'th';
   const s = ['th', 'st', 'nd', 'rd'];
   const m = v % 100;
-  return `${v}${s[(m - 20) % 10] || s[m] || s[0]}`;
+  return s[(m - 20) % 10] || s[m] || s[0];
+}
+
+/** 91 -> "91st", 95 -> "95th", 99.9 -> "99.9th". */
+export function ordinal(n: number): string {
+  return `${tidy(n)}${ordinalSuffix(n)}`;
 }
 
 export const INDEX_ORDER: IndexType[] = ['hot', 'cold', 'prcp', 'heavy', 'storm5'];
@@ -96,6 +102,25 @@ export const INDEX_VARIABLE: Record<IndexType, 'TMAX' | 'TMIN' | 'PRCP'> = {
   heavy: 'PRCP',
   storm5: 'PRCP',
 };
+
+/**
+ * "partial 1940 excluded" for each first or last year the engine left out,
+ * naming the variables when others kept that year.
+ */
+export function partialYearNotes(coverage: Coverage | null | undefined): string[] {
+  const all = coverage?.variables ?? {};
+  const indexVars = Object.values(INDEX_VARIABLE).filter((v, i, a) => all[v] && a.indexOf(v) === i);
+  const vars: string[] = indexVars.length ? indexVars : Object.keys(all);
+  const byYear = new Map<number, string[]>();
+  for (const v of vars) {
+    for (const e of all[v].excluded_years) {
+      if (e.reason.startsWith('partial year')) byYear.set(e.year, [...(byYear.get(e.year) ?? []), v]);
+    }
+  }
+  return [...byYear]
+    .sort(([a], [b]) => a - b)
+    .map(([y, vs]) => `partial ${y} excluded${vs.length < vars.length ? ` for ${vs.join(', ')}` : ''}`);
+}
 
 export const SIG_TEXT: Record<Significance, string> = {
   '**': 'Both tests significant (p < 0.05)',

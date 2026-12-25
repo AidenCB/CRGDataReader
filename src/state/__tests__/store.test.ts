@@ -113,12 +113,12 @@ describe('store reducer & scope computation', () => {
     expect(clamped.yearEnd).toBe(2025);
   });
 
-  it('bumps station revision on synced and returns to import when last station removed', () => {
+  it('takes the revision given on synced and returns to import when last station removed', () => {
     const s1 = makeStation('phl', 'Philadelphia', '1950-01-01', '2024-12-31');
     let state = reducer(INITIAL_STATE, { type: 'addStations', stations: [s1], sheets: { phl: makeDoc('phl') } });
     state = reducer(state, { type: 'screen', screen: 'workspace' });
-    state = reducer(state, { type: 'synced', id: 'phl', dateRange: s1.dateRange });
-    expect(state.stations[0].revision).toBe(1);
+    state = reducer(state, { type: 'synced', id: 'phl', dateRange: s1.dateRange, revision: 7 });
+    expect(state.stations[0].revision).toBe(7);
 
     state = reducer(state, { type: 'removeStation', id: 'phl' });
     expect(state.screen).toBe('import');

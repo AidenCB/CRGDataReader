@@ -61,6 +61,14 @@ def jsonable(obj: Any) -> Any:
     return str(obj)
 
 
+def ordinal(n: float) -> str:
+    """``1 -> "1st"``, ``11 -> "11th"``, ``91 -> "91st"``, ``99.5 -> "99.5th"``."""
+    suffix = "th"
+    if n == int(n) and int(n) % 100 not in (11, 12, 13):
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(int(n) % 10, "th")
+    return f"{n:g}{suffix}"
+
+
 # ---------------------------------------------------------------------------
 # Series helpers
 # ---------------------------------------------------------------------------
@@ -140,6 +148,13 @@ def lag1_autocorrelation(x: np.ndarray) -> float:
         return 0.0
     r = float(np.corrcoef(a, b)[0, 1])
     return r if math.isfinite(r) else 0.0
+
+
+def find_column(rows: Sequence[Dict[str, Any]], variable: str) -> Optional[str]:
+    """The column holding ``variable``: an exact match, else one differing only in case."""
+    if any(variable in r for r in rows):
+        return variable
+    return next((k for k in (rows[0] if rows else ()) if str(k).upper() == variable), None)
 
 
 # ---------------------------------------------------------------------------

@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, clean_float, days_in_year, to_list
+from ._util import DailyCalendar, clean_float, days_in_year, find_column, ordinal, to_list
 
 __all__ = ["compute_annual_index", "compute_annual_variable", "ANNUAL_VARIABLES", "INDEX_TYPES",
            "convert_temperature", "convert_precip"]
@@ -66,6 +66,15 @@ def _system(units: Union[str, Dict[str, Any], None]) -> str:
     if units in ("metric", "si", "SI"):
         return "metric"
     return "imperial"
+
+
+def _source_unit(units: Union[str, Dict[str, Any], None], quantity: str) -> str:
+    """Unit of ``"temperature"`` or ``"precipitation"`` in a file, which may mix systems."""
+    system = _system(units)
+    named = units.get(quantity) if isinstance(units, dict) else None
+    if quantity == "temperature":
+        return _norm_temp_unit(named, _temp_unit(system))
+    return _norm_precip_unit(named, _precip_unit(system))
 
 
 def _temp_unit(system: str) -> str:
@@ -218,6 +227,8 @@ def _annual_passthrough(rows, columns, value_column, year_start, year_end) -> Di
         value_column = "RESIDUAL" if "RESIDUAL" in numeric else ("VALUE" if "VALUE" in numeric else (numeric[0] if numeric else None))
     if value_column is None:
         raise ValueError("No value column found in annual series.")
+    if rows and value_column not in rows[0]:
+        raise ValueError(f"This annual series has no {value_column} column.")
     data = {int(r["YEAR"]): r.get(value_column) for r in rows if r.get("YEAR") is not None}
     if not data:
         raise ValueError("Annual series has no rows.")
@@ -306,13 +317,14 @@ def compute_annual_index(
     variable = _VARIABLE[index_type]
     src_sys = _system(source_units)
     disp_sys = _system(display_units)
-    src_t, disp_t = _temp_unit(src_sys), _temp_unit(disp_sys)
-    src_p, disp_p = _precip_unit(src_sys), _precip_unit(disp_sys)
+    src_t, disp_t = _source_unit(source_units, "temperature"), _temp_unit(disp_sys)
+    src_p, disp_p = _source_unit(source_units, "precipitation"), _precip_unit(disp_sys)
 
+    column = find_column(rows, variable) or variable
     cal = calendar
-    if cal is None or variable not in cal.values:
-        cal = DailyCalendar(rows, date_column=date_column, variables=[variable])
-    arr = cal.values[variable]
+    if cal is None or column not in cal.values:
+        cal = DailyCalendar(rows, date_column=date_column, variables=[column])
+    arr = cal.values[column]
     y0 = cal.first.year if year_start is None else int(year_start)
     y1 = cal.last.year if year_end is None else int(year_end)
     if y1 < y0:
@@ -362,7 +374,7 @@ def compute_annual_index(
             raise ValueError(f"No valid {variable} values in {p0}-{p1}.")
         if t["mode"] == "percentile":
             cut_src = float(np.percentile(pool, t["value"]))
-            notes.append(f"Cutoff is the {t['value']:g}th percentile of {pool.size} daily {variable} values ({p0}-{p1}).")
+            notes.append(f"Cutoff is the {ordinal(t['value'])} percentile of {pool.size} daily {variable} values ({p0}-{p1}).")
             if "baseline" in t and (p0 < cal.first.year or p1 > cal.last.year):
                 notes.append(f"The record ({cal.first.year}-{cal.last.year}) does not cover the whole baseline.")
         else:
@@ -384,7 +396,7 @@ def compute_annual_index(
             values.append(float((seg > cut_src).sum() if index_type == "hot" else (seg < cut_src).sum()))
         unit = "days"
         label = (f"Days with {variable} {'>' if index_type == 'hot' else '<'} "
-                 + (f"{t['value']:g}th percentile" if t["mode"] == "percentile" else f"{cut_disp:g}{disp_t}"))
+                 + (f"{ordinal(t['value'])} percentile" if t["mode"] == "percentile" else f"{cut_disp:g}{disp_t}"))
 
     elif index_type == "prcp":
         for y in years:
@@ -472,15 +484,16 @@ def compute_annual_variable(
     variable = str(variable).upper()
     if variable not in ANNUAL_VARIABLES:
         raise ValueError(f"variable must be one of {sorted(ANNUAL_VARIABLES)}")
-    if not any(variable in r for r in rows):
+    column = find_column(rows, variable)
+    if column is None:
         raise ValueError(f"This station has no {variable} column.")
     aggregate = ANNUAL_VARIABLES[variable]
-    src_sys, disp_sys = _system(source_units), _system(display_units)
+    disp_sys = _system(display_units)
 
     cal = calendar
-    if cal is None or variable not in cal.values:
-        cal = DailyCalendar(rows, date_column=date_column, variables=[variable])
-    arr = cal.values[variable]
+    if cal is None or column not in cal.values:
+        cal = DailyCalendar(rows, date_column=date_column, variables=[column])
+    arr = cal.values[column]
     y0 = cal.first.year if year_start is None else int(year_start)
     y1 = cal.last.year if year_end is None else int(year_end)
     if y1 < y0:
@@ -504,10 +517,10 @@ def compute_annual_variable(
 
     arr_vals = np.array([np.nan if v is None else v for v in values], dtype=float)
     if aggregate == "mean":
-        src_u, disp_u = _temp_unit(src_sys), _temp_unit(disp_sys)
+        src_u, disp_u = _source_unit(source_units, "temperature"), _temp_unit(disp_sys)
         arr_vals = convert_temperature(arr_vals, src_u, disp_u)
     else:
-        src_u, disp_u = _precip_unit(src_sys), _precip_unit(disp_sys)
+        src_u, disp_u = _source_unit(source_units, "precipitation"), _precip_unit(disp_sys)
         arr_vals = convert_precip(arr_vals, src_u, disp_u)
 
     return {

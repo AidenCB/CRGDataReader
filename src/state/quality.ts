@@ -62,7 +62,7 @@ export function useQualityAll(
     priority: visible === 'all' || visible === s.id ? 'normal' : 'low',
   }));
   const results = useAnalyses<QualityResult>(requests);
-  const key = results.map((r, i) => `${requests[i].scope}:${r.data ? 1 : 0}:${r.stale ? 1 : 0}`).join('|');
+  const key = results.map((r, i) => `${requests[i].scope}:${r.data ? 1 : 0}:${r.stale ? 1 : 0}:${r.error ?? ''}`).join('|');
   return useMemo(() => {
     const byStation: Record<string, AnalysisState<QualityResult>> = {};
     const shifted: Record<string, string[]> = {};

@@ -5,6 +5,7 @@ import {
   compareCells,
   dependentAnalyses,
   displayValue,
+  editText,
   isSheetEdited,
   parseDateText,
   sheetFromStation,
@@ -91,6 +92,15 @@ describe('sheet model', () => {
     expect(engine.columns.map((c) => c.name)).toEqual(['DATE', 'TMAX', 'PRCP', 'NOTE']);
     expect(engine.rows[1].TMAX).toBe(-9);
     expect(engine.rows[1].PRCP).toBeNull();
+  });
+
+  it('pads decimals to the column precision but never rounds them', () => {
+    const [, tmax, prcp] = sheetFromStation(samplePyStation()).current.columns;
+    expect(displayValue(tmax, 99.5)).toBe('99.5');
+    expect(displayValue(prcp, 5)).toBe('5.00');
+    expect(displayValue(prcp, 0.12345)).toBe('0.12345');
+    expect(editText(0.12345)).toBe('0.12345');
+    expect(coerce('decimal', editText(0.1 + 0.2)).value).toBe(0.1 + 0.2);
   });
 
   it('identifies dependent climate analyses for key columns', () => {

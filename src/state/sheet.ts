@@ -15,7 +15,7 @@ export interface SheetColumn {
   type: ColType;
   kind: string; // engine column kind at import (temperature, precipitation, year, ...)
   unit: string | null; // source units (never converted)
-  decimals: number; // display precision for decimals
+  decimals: number; // fewest decimals shown
 }
 
 export interface SheetRow {
@@ -105,17 +105,21 @@ export function coerce(type: ColType, raw: CellValue): Coerced {
   }
 }
 
+/**
+ * Cell text for the grid, copies and exports. Decimals are padded to the
+ * column's precision but never rounded to it.
+ */
 export function displayValue(col: SheetColumn, v: CellValue): string {
   if (v === null || v === undefined) return '';
-  if (col.type === 'decimal' && typeof v === 'number') return v.toFixed(col.decimals);
-  return String(v);
+  const s = String(v);
+  if (col.type !== 'decimal' || typeof v !== 'number' || s.includes('e')) return s;
+  const places = s.split('.')[1]?.length ?? 0;
+  return places < col.decimals ? v.toFixed(col.decimals) : s;
 }
 
 /** Raw text used when a cell enters edit mode. */
-export function editText(col: SheetColumn, v: CellValue): string {
-  if (v === null || v === undefined) return '';
-  if (col.type === 'decimal' && typeof v === 'number') return v.toFixed(col.decimals);
-  return String(v);
+export function editText(v: CellValue): string {
+  return v === null || v === undefined ? '' : String(v);
 }
 
 export function isNumericType(t: ColType): boolean {
@@ -229,6 +233,15 @@ export function toEngineTable(snap: SheetSnapshot): { columns: PyColumn[]; rows:
     return o;
   });
   return { columns, rows };
+}
+
+/**
+ * Current name of an annual series' value column. `imported` is its name at
+ * import; the column keeps its key when it is renamed in the spreadsheet.
+ */
+export function valueColumnName(doc: SheetDoc, imported: string | null): string | null {
+  const key = doc.baseline.columns.find((c) => c.name === imported)?.key;
+  return doc.current.columns.find((c) => c.key === key)?.name ?? imported;
 }
 
 export function isSheetEdited(doc: SheetDoc | undefined): boolean {

@@ -36,6 +36,53 @@ class FakeWorker {
 type CallMessage = Extract<ToWorker, { type: 'call' }>;
 const callsTo = (w: FakeWorker) => w.posted.filter((m): m is CallMessage => m.type === 'call');
 
+const dateRange = { start: '1950-01-01', end: '1950-01-01', count: 1, years: [1950, 1950] as [number, number] };
+const py: PyStation = {
+  id: 'phl',
+  name: 'phl',
+  fullName: 'phl',
+  stationCode: null,
+  kind: 'noaa_daily',
+  dateColumn: 'DATE',
+  primaryColumn: null,
+  sourceUnits: { system: 'imperial', temperature: '°F', precipitation: 'in', snow: 'in' },
+  columns: [{ name: 'TMAX', kind: 'temperature', unit: '°F', numeric: true }],
+  rows: [{ TMAX: 40 }],
+  dateRange,
+  repairs: [],
+  warnings: [],
+  cleanups: {},
+};
+
+const load = () =>
+  reducer(INITIAL_STATE, {
+    type: 'addStations',
+    stations: [metaFromPy(py, 'phl', 'phl.csv')],
+    sheets: { phl: sheetFromStation(py) },
+  });
+
+/** Load a station, change its only cell to 99 and let the edit reach the worker. */
+function syncEdit() {
+  const loaded = load();
+  const edited = reducer(loaded, {
+    type: 'sheetCommit',
+    id: 'phl',
+    next: { ...loaded.sheets.phl.current, rows: [{ id: 1, c: { c0: 99 } }] },
+  });
+  const dispatch = vi.fn();
+  vi.useFakeTimers();
+  try {
+    const hook = renderHook(({ state }) => useEngineSync(state, dispatch), { initialProps: { state: loaded } });
+    hook.rerender({ state: edited });
+    act(() => {
+      vi.runAllTimers();
+    });
+    return { ...hook, dispatch, before: loaded.stations[0].revision };
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe('worker restart recovery', () => {
   const originalWorker = globalThis.Worker;
 
@@ -132,59 +179,60 @@ describe('worker restart recovery', () => {
   });
 
   it('re-sends an edit the old worker never confirmed and still bumps the station revision', async () => {
-    const dateRange = { start: '1950-01-01', end: '1950-01-01', count: 1, years: [1950, 1950] as [number, number] };
-    const py: PyStation = {
-      id: 'phl',
-      name: 'phl',
-      fullName: 'phl',
-      stationCode: null,
-      kind: 'noaa_daily',
-      dateColumn: 'DATE',
-      primaryColumn: null,
-      sourceUnits: { system: 'imperial', temperature: '°F', precipitation: 'in', snow: 'in' },
-      columns: [{ name: 'TMAX', kind: 'temperature', unit: '°F', numeric: true }],
-      rows: [{ TMAX: 40 }],
-      dateRange,
-      repairs: [],
-      warnings: [],
-      cleanups: {},
-    };
-    const loaded = reducer(INITIAL_STATE, {
-      type: 'addStations',
-      stations: [metaFromPy(py, 'phl', 'phl.csv')],
-      sheets: { phl: sheetFromStation(py) },
-    });
-    const edited = reducer(loaded, {
-      type: 'sheetCommit',
-      id: 'phl',
-      next: { ...loaded.sheets.phl.current, rows: [{ id: 1, c: { c0: 99 } }] },
-    });
-    const dispatch = vi.fn();
-    vi.useFakeTimers();
-    try {
-      const { rerender } = renderHook(({ state }) => useEngineSync(state, dispatch), { initialProps: { state: loaded } });
-      rerender({ state: edited });
-      vi.runAllTimers();
-    } finally {
-      vi.useRealTimers();
-    }
+    const { dispatch, before } = syncEdit();
     expect(callsTo(FakeWorker.instances.at(-1)!).map((c) => c.fn)).toEqual(['api_sync_station']);
 
     const confirm = async () => {
       const worker = FakeWorker.instances.at(-1)!;
       const [sync] = callsTo(worker);
       expect(JSON.parse(sync.payload).rows).toEqual([{ TMAX: 99 }]);
-      worker.emit({ type: 'result', id: sync.id, scope: sync.scope, ok: true, result: { dateRange } });
-      await Promise.resolve();
-      await Promise.resolve();
+      await act(async () => worker.emit({ type: 'result', id: sync.id, scope: sync.scope, ok: true, result: { dateRange } }));
     };
     climate.restart();
     await confirm();
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'synced', id: 'phl', dateRange });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'synced', id: 'phl', dateRange, revision: expect.any(Number) });
+    expect(dispatch.mock.calls[0][0].revision).toBeGreaterThan(before);
 
     // Once confirmed, a later restart restores the table without another revision bump.
     climate.restart();
     await confirm();
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed sync until a retry works, but not one cut short by a restart', async () => {
+    const { result, dispatch } = syncEdit();
+    const reply = (outcome: { ok: true; result: unknown } | { ok: false; error: string }) => {
+      const worker = FakeWorker.instances.at(-1)!;
+      const sync = callsTo(worker).at(-1)!;
+      return act(async () => worker.emit({ type: 'result', id: sync.id, scope: sync.scope, ...outcome } as FromWorker));
+    };
+
+    await reply({ ok: false, error: 'out of memory' });
+    expect(result.current.failed).toEqual([{ id: 'phl', message: 'out of memory' }]);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    act(() => result.current.retry());
+    expect(callsTo(FakeWorker.instances.at(-1)!)).toHaveLength(2);
+    await act(async () => climate.restart());
+    expect(result.current.failed).toEqual([{ id: 'phl', message: 'out of memory' }]);
+
+    // The restart sent the edit again, and its success clears the notice.
+    await reply({ ok: true, result: { dateRange } });
+    expect(result.current.failed).toEqual([]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a re-imported station a new revision, so it never shows the removed one\'s results', async () => {
+    const useQuality = ({ revision }: { revision: number }) =>
+      useAnalysis<{ ok: number }>({ fn: 'api_quality', payload: {}, scope: `api_quality|phl@${revision}` });
+    const { result, rerender } = renderHook(useQuality, { initialProps: { revision: load().stations[0].revision } });
+    const worker = FakeWorker.instances.at(-1)!;
+    const [first] = callsTo(worker);
+    await act(async () => worker.emit({ type: 'result', id: first.id, scope: first.scope, ok: true, result: { ok: 1 } }));
+    expect(result.current).toMatchObject({ data: { ok: 1 }, stale: false });
+
+    rerender({ revision: load().stations[0].revision });
+    expect(result.current).toMatchObject({ stale: true, loading: true });
+    expect(callsTo(worker)).toHaveLength(2);
   });
 });

@@ -14,6 +14,7 @@ import {
   inchesTo,
   MINUS,
   ordinal,
+  ordinalSuffix,
   precipUnit,
   safeFileName,
   tidy,
@@ -40,9 +41,9 @@ export function indexTabLabel(it: IndexType, s: Settings): string {
   const u = precipUnit(s.units);
   switch (it) {
     case 'hot':
-      return `Hot Days (>${tidy(s.thresholds.hot)}th)`;
+      return `Hot Days (>${ordinal(s.thresholds.hot)})`;
     case 'cold':
-      return `Cold Days (<${tidy(s.thresholds.cold)}th)`;
+      return `Cold Days (<${ordinal(s.thresholds.cold)})`;
     case 'prcp':
       return 'Annual Precip';
     case 'heavy':
@@ -149,7 +150,7 @@ function ThresholdControl({ it, cutoff }: { it: IndexType; cutoff: string | null
           step={1}
           onCommit={(v) => setT({ [it]: v })}
         />
-        th percentile {cutoff && <span className="muted">({cutoff})</span>}
+        {ordinalSuffix(s.thresholds[it])} percentile {cutoff && <span className="muted">({cutoff})</span>}
       </span>
     );
   }
@@ -338,7 +339,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         (edited ? ' · includes manual edits' : '');
     }
     const excluded = r.index.excluded_years.map((e) => e.year);
-    if (excluded.length) notes.push(`Excluded (fewer than 80% valid days): ${excluded.join(', ')}.`);
+    if (excluded.length) notes.push(`${it === 'annual_series' ? 'No value in the file' : 'Excluded (fewer than 80% valid days)'}: ${excluded.join(', ')}.`);
     if (r.index.cutoff && (it === 'hot' || it === 'cold')) {
       notes.push(`Cutoff ${it === 'hot' ? 'TMAX >' : 'TMIN <'} ${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}, the ${ordinal(it === 'hot' ? s.thresholds.hot : s.thresholds.cold)} percentile of daily values in ${r.index.year_start}–${r.index.year_end}.`);
     }

@@ -270,7 +270,12 @@ def infer_source_units(column_values: Dict[str, List[Optional[float]]]) -> Dict[
     * Temperatures: any daily TMAX/TAVG above 60 is °F (60 °C has never been
       observed). A warmest-value below 50 *and* a median below 25 means °C.
     * Precipitation: the median non-zero PRCP is ~0.1-0.4 in (or ~3-10 mm).
-      A median above 1.5 implies mm.
+      A median above 1.5 implies mm. Inches are recorded in hundredths and mm
+      in tenths, so mostly two-decimal amounts can only be inches.
+
+    A cold °F record looks like a warm °C one, so temperatures in the °C range
+    give way to precipitation in hundredths of an inch. A dry °C station can
+    have a median below 1.5 mm, so whole tenths do not overrule them.
     """
     temps = [v for c in ("TMAX", "TAVG", "TMIN", "TOBS") for v in column_values.get(c, []) if v is not None]
     precip = [v for v in column_values.get("PRCP", []) if v is not None and v > 0]
@@ -287,12 +292,17 @@ def infer_source_units(column_values: Dict[str, List[Optional[float]]]) -> Dict[
             evidence.append(f"temperatures peak at {t_max:g} with median {t_med:g} (°C range)")
 
     precip_unit: Optional[str] = None
-    if len(precip) >= 10:
+    if len(precip) >= 3:
         p_med = median(precip)
-        if p_med > 1.5:
+        hundredths = sum(abs(v * 10 - round(v * 10)) > 1e-6 for v in precip) > len(precip) / 2
+        if len(precip) >= 10 and p_med > 1.5:
             precip_unit = "mm"
             evidence.append(f"median wet-day precipitation {p_med:g} (mm range)")
-        else:
+        elif temp_unit == "°C":
+            if hundredths and p_med <= 1.5:
+                evidence = [f"precipitation in hundredths with median {p_med:g} (inches), so temperatures are °F"]
+                temp_unit, precip_unit = "°F", "in"
+        elif len(precip) >= 10:
             precip_unit = "in"
             evidence.append(f"median wet-day precipitation {p_med:g} (inch range)")
 
@@ -312,7 +322,7 @@ def infer_source_units(column_values: Dict[str, List[Optional[float]]]) -> Dict[
         "system": system,
         "temperature": temp_unit,
         "precipitation": precip_unit,
-        "snow": "mm" if system == "metric" else "in",
+        "snow": precip_unit,
         "confidence": confidence,
         "evidence": evidence,
     }
@@ -403,7 +413,9 @@ def _try_annual_series(records: List[Tuple[int, List[str]]]) -> Optional[Dict[st
     """Recognise ``Year Value`` or ``Year Baseline Residual`` rows.
 
     An optional single header line (``Year Value``) is allowed. Returns
-    ``None`` if the rows do not look like an annual series.
+    ``None`` if the rows do not look like an annual series. Empty fields before
+    the year are ignored; an empty field after it is a missing value, so later
+    values keep their column.
     """
     if not records:
         return None
@@ -414,18 +426,33 @@ def _try_annual_series(records: List[Tuple[int, List[str]]]) -> Optional[Dict[st
         body = records[1:]
     if len(body) < 3:
         return None
-    widths = set()
-    for _, fields in body:
-        fields = [f for f in fields if f != ""]
-        if not 2 <= len(fields) <= 3 or not _is_year(fields[0]):
+    leads = []
+    aligned = []
+    used = {0}  # columns (from the year) holding a value in some row
+    for n, fields in body:
+        filled = [i for i, f in enumerate(fields) if f != ""]
+        if not 2 <= len(filled) <= 3 or not _is_year(fields[filled[0]]):
             return None
-        if not all(_looks_numeric(f) or f.strip().lower() in MISSING_TEXT for f in fields[1:]):
+        if not all(_looks_numeric(fields[i]) or fields[i].lower() in MISSING_TEXT for i in filled[1:]):
             return None
-        widths.add(len(fields))
-    years = [int(float(r[1][0])) for r in body]
+        lead = filled[0]
+        leads.append(lead)
+        aligned.append((n, fields[lead:]))
+        used.update(i - lead for i in filled)
+    if len(used) > 3:
+        return None
+    columns = sorted(used)
+
+    def pick(fields: List[str]) -> List[str]:
+        return [fields[i] if i < len(fields) else "" for i in columns]
+
+    body = [(n, pick(fields)) for n, fields in aligned]
+    if header is not None:
+        header = pick(header[min(leads):])
+    years = [int(float(fields[0])) for _, fields in body]
     if len(set(years)) != len(years):
         return None  # repeated years -> not an annual series
-    return {"header": header, "body": body, "width": max(widths)}
+    return {"header": header, "body": body, "width": len(columns)}
 
 
 def _near_linear(values: Sequence[Optional[float]]) -> bool:
@@ -460,8 +487,8 @@ def _build_annual_station(parsed: Dict[str, Any], filename: str) -> Dict[str, An
         return v
 
     years = [int(float(f[0])) for _, f in body]
-    col2 = [num(f[1]) if len(f) > 1 else None for _, f in body]
-    col3 = [num(f[2]) if len(f) > 2 else None for _, f in body] if width == 3 else None
+    col2 = [num(f[1]) for _, f in body]
+    col3 = [num(f[2]) for _, f in body] if width == 3 else None
 
     rows: List[Dict[str, Any]] = []
     if width == 2:
@@ -480,7 +507,7 @@ def _build_annual_station(parsed: Dict[str, Any], filename: str) -> Dict[str, An
         primary = "RESIDUAL"
         layout = "year_baseline_residual"
     else:
-        names = parsed["header"][1:3] if parsed["header"] and len(parsed["header"]) >= 3 else ["VALUE_1", "VALUE_2"]
+        names = parsed["header"][1:3] if parsed["header"] and any(parsed["header"][1:]) else ["VALUE_1", "VALUE_2"]
         names = [str(n).strip() or f"VALUE_{i + 1}" for i, n in enumerate(names)]
         columns = ["YEAR"] + names
         for y, a, b in zip(years, col2, col3 or []):
@@ -532,16 +559,29 @@ def _build_annual_station(parsed: Dict[str, Any], filename: str) -> Dict[str, An
 # ---------------------------------------------------------------------------
 
 
-def _detect_date_order(values: Sequence[str]) -> str:
-    """Guess ``mdy`` vs ``dmy`` for slash dates (defaults to NOAA's ``mdy``)."""
-    for v in values[:2000]:
-        m = _SLASH_RE.match(str(v).strip())
+def _is_date_text(text: str) -> bool:
+    """True if ``text`` is a date in either day/month order."""
+    return parse_date(text) is not None or parse_date(text, "dmy") is not None
+
+
+def _detect_date_order(values: Iterable[str]) -> Tuple[str, bool]:
+    """Return ``(order, ambiguous)`` for a whole column of dates.
+
+    Only a number above 12 tells the day from the month, so every value counts
+    and the majority wins. ``ambiguous`` means slash dates gave no such
+    evidence (or a tie) and NOAA's ``mdy`` was assumed.
+    """
+    day_first = month_first = slashes = 0
+    for v in values:
+        m = _SLASH_RE.match(v)
         if m:
-            if int(m.group(1)) > 12:
-                return "dmy"
-            if int(m.group(2)) > 12:
-                return "mdy"
-    return "mdy"
+            slashes += 1
+            a, b = int(m.group(1)), int(m.group(2))
+            if b <= 12 < a:
+                day_first += 1
+            elif a <= 12 < b:
+                month_first += 1
+    return "dmy" if day_first > month_first else "mdy", slashes > 0 and day_first == month_first
 
 
 def _normalise_header(raw: List[str], column_mapping: Optional[Dict[str, str]]) -> Tuple[List[str], bool]:
@@ -572,12 +612,31 @@ def _find_date_column(names: List[str], body: List[Tuple[int, List[str]]], order
         if n.strip().lower() in ("date", "datetime", "time", "day"):
             return i
     # Otherwise the first column whose values mostly parse as dates.
+    is_date = _is_date_text if order == "auto" else lambda v: parse_date(v, order) is not None
     sample = body[:200]
     for i in range(len(names)):
         vals = [f[i] for _, f in sample if i < len(f) and f[i]]
-        if vals and sum(parse_date(v, order) is not None for v in vals) / len(vals) >= 0.9:
+        if vals and sum(map(is_date, vals)) / len(vals) >= 0.9:
             return i
     return None
+
+
+def _expand_years(records: List[Tuple[int, List[str]]], date_idx: int, station_idx: Optional[int]) -> None:
+    """Rewrite a date column of bare years as January 1st, in place.
+
+    Such a table is annual (see :func:`_maybe_mark_annual`). If the years mostly
+    repeat, the rows are finer than annual and need a column with full dates.
+    """
+    cells = [f for _, f in records if date_idx < len(f) and f[date_idx]]
+    years = [f for f in cells if _is_year(f[date_idx])]
+    if not years or len(years) < 0.9 * len(cells):
+        return
+    distinct = {(f[station_idx] if station_idx is not None else "", float(f[date_idx])) for f in years}
+    if 2 * len(distinct) <= len(years):
+        raise ValueError("The date column holds only years, with several rows per year. "
+                         "Choose a column with full dates.")
+    for fields in years:
+        fields[date_idx] = f"{int(float(fields[date_idx]))}-01-01"
 
 
 def _shift_repair(names: List[str], fields: List[str], line_no: int,
@@ -623,7 +682,7 @@ def _parse_table(
 ) -> Dict[str, Any]:
     file_warnings: List[str] = []
     header_fields = records[0][1]
-    has_header = not all(_looks_numeric(t) or parse_date(t) is not None for t in header_fields if t)
+    has_header = not all(_looks_numeric(t) or _is_date_text(t) for t in header_fields if t)
     if has_header:
         names, is_noaa = _normalise_header(header_fields, column_mapping)
         del records[0]
@@ -635,13 +694,17 @@ def _parse_table(
         is_noaa = False
 
     ncol = len(names)
-    if date_order == "auto":
-        date_order = _detect_date_order([f[0] for _, f in records[:2000] if f] +
-                                        [f[min(2, len(f) - 1)] for _, f in records[:50] if f])
-
     date_idx = _find_date_column(names, records, date_order)
-    kind = "noaa_daily" if is_noaa else "generic"
     station_idx = names.index("STATION") if is_noaa and "STATION" in names else None
+    if date_idx is not None:
+        _expand_years(records, date_idx, station_idx)
+    if date_order == "auto":
+        date_order, ambiguous = _detect_date_order(
+            f[date_idx] for _, f in records if date_idx is not None and date_idx < len(f))
+        if ambiguous:
+            file_warnings.append("The dates do not show whether the day or the month comes first; "
+                                 "they were read as month/day/year.")
+    kind = "noaa_daily" if is_noaa else "generic"
 
     # Assign each repair alongside its row, including inherited station IDs.
     groups: Dict[str, List[Tuple[int, List[str]]]] = {}
@@ -977,7 +1040,7 @@ def _maybe_mark_annual(station: Dict[str, Any]) -> None:
     station["sourceUnits"] = {"system": "unknown", "confidence": "default", "evidence": []}
     station["dateRange"] = {"start": str(years[0]), "end": str(years[-1]),
                             "years": [years[0], years[-1]], "count": len(years)}
-    station["warnings"].append("One row per year dated January 1st: treated as an annual series.")
+    station["warnings"].append("One row per year: treated as an annual series.")
 
 
 # ---------------------------------------------------------------------------

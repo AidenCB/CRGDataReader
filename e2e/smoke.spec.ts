@@ -36,13 +36,13 @@ test('end-to-end workbench flow: Import -> Quality -> Spreadsheet -> Trends -> C
   await formulaInput.click();
   await formulaInput.fill('99.5');
   await formulaInput.press('Enter');
-  await expect(tmaxCell).toHaveText(/99\.5|100/);
+  await expect(tmaxCell).toHaveText('99.5');
 
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(tmaxCell).toHaveText(originalVal);
 
   await page.getByRole('button', { name: 'Redo' }).click();
-  await expect(tmaxCell).toHaveText(/99\.5|100/);
+  await expect(tmaxCell).toHaveText('99.5');
 
   // Revert back so downstream trend/cycle calculations match the clean baseline.
   await page.getByRole('button', { name: 'Undo' }).click();

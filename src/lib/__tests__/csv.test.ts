@@ -25,10 +25,12 @@ describe('csv & clipboard helpers', () => {
     expect(parseClipboard(toTsv(grid))).toEqual(grid);
   });
 
-  it('parses CSV clipboard payloads when no tabs are present', () => {
-    expect(parseClipboard('1940,12\r\n1941,"1,234"\r\n')).toEqual([
-      ['1940', '12'],
-      ['1941', '1,234'],
+  it('splits pasted text only on tabs, so commas stay inside cells', () => {
+    expect(parseClipboard('Newark, NJ')).toEqual([['Newark, NJ']]);
+    expect(parseClipboard('1940,12\r\n1941,34\r\n')).toEqual([['1940,12'], ['1941,34']]);
+    expect(parseClipboard('Newark, NJ\t1,234\nBoston, MA\t5')).toEqual([
+      ['Newark, NJ', '1,234'],
+      ['Boston, MA', '5'],
     ]);
   });
 
