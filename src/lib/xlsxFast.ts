@@ -4,6 +4,9 @@ function requireFormat(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unsupported workbook');
 }
 
+// Metadata parts are parsed whole, so bound what a small archive can inflate to.
+const MAX_METADATA_BYTES = 64 * 1024 * 1024;
+
 function openZip(buffer: ArrayBuffer) {
   const view = new DataView(buffer);
   const u16 = (p: number) => view.getUint16(p, true);
@@ -22,7 +25,8 @@ function openZip(buffer: ArrayBuffer) {
     const size = u32(p + 20);
     const length = u16(p + 28);
     const local = u32(p + 42);
-    requireFormat((method === 0 || method === 8) && u32(p + 24) < 0xffffffff);
+    const inflated = u32(p + 24);
+    requireFormat((method === 0 && size === inflated) || (method === 8 && inflated < 0xffffffff));
     requireFormat(u32(local) === 0x04034b50 && u16(local + 8) === method && !(u16(local + 6) & 1));
     const start = local + 30 + u16(local + 26) + u16(local + 28);
     const name = decoder.decode(new Uint8Array(buffer, p + 46, length)).toLowerCase();
@@ -42,7 +46,16 @@ function openZip(buffer: ArrayBuffer) {
 }
 
 async function metadata(stream: ReadableStream<Uint8Array>, root: string) {
-  const bytes = await new Response(stream).arrayBuffer();
+  let size = 0;
+  // Count real output; the size declared in the archive cannot be trusted.
+  const bounded = stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      size += chunk.byteLength;
+      requireFormat(size <= MAX_METADATA_BYTES);
+      controller.enqueue(chunk);
+    },
+  }));
+  const bytes = await new Response(bounded).arrayBuffer();
   const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   requireFormat(!xml.includes('<!DOCTYPE'));
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
@@ -55,7 +68,8 @@ function numberFormats(styles: Document) {
     [Number(el.getAttribute('numFmtId')), el.getAttribute('formatCode')]));
   return Array.from(styles.querySelectorAll('cellXfs > xf'), (xf) => {
     const id = Number(xf.getAttribute('numFmtId'));
-    const fmt = custom.get(id);
+    // SheetJS ignores redefinitions of format 0, so it is always General.
+    const fmt = id === 0 ? null : custom.get(id);
     if (fmt != null) {
       if (/^[ymdhsa\/: .-]+$/i.test(fmt) && /[yd]/i.test(fmt)) return 'date';
       return fmt === '0.00' ? 'fixed' : 'unsupported';
@@ -70,8 +84,12 @@ function numeric(raw: string, format: string, date1904: boolean) {
   requireFormat(/^-?\d+(?:\.\d+)?$/.test(raw) && raw.length <= 11);
   const value = Number(raw);
   if (format === 'date') {
-    const day = Math.floor(value) + (date1904 ? 1462 : 0);
-    requireFormat(value >= 0 && day > 0 && day <= 2958465);
+    const serial = value + (date1904 ? 1462 : 0);
+    const day = Math.floor(serial);
+    // SheetJS renders anything past midnight on 9999-12-31 as blank.
+    requireFormat(value >= 0 && day > 0 && serial <= 2958465);
+    // SheetJS can round the last millisecond of a day up to the next date.
+    requireFormat(day + 1 - serial > 1e-7);
     // Serial 60 is the nonexistent 1900-02-29; leave it to SheetJS for exact compatibility.
     requireFormat(day !== 60);
     // The legacy cellDates -> CSV round trip renders serial 59 as 1900-02-29.
@@ -221,8 +239,9 @@ export async function tryFastXlsxToCsv(buffer: ArrayBuffer): Promise<{ n: string
         case 'styles': formats = numberFormats(await metadata(open(path), 'styleSheet')); break;
         case 'sharedStrings': {
           const sst = await metadata(open(path), 'sst');
-          requireFormat(!sst.querySelector('rPh') && sst.children.length === sst.querySelectorAll('si').length);
-          strings = Array.from(sst.querySelectorAll('si'), (si) => quote(
+          const items = sst.querySelectorAll('si');
+          requireFormat(!sst.querySelector('rPh') && sst.documentElement.children.length === items.length);
+          strings = Array.from(items, (si) => quote(
             Array.from(si.querySelectorAll('t'), (t) => t.textContent).join('')));
           break;
         }
