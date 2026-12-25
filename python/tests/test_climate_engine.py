@@ -431,6 +431,27 @@ class TestIndices:
         for a, b in zip(imp["values"], met["values"]):
             assert b == pytest.approx(a * 25.4, abs=1e-6)
 
+    def test_percentile_baseline_period(self):
+        # 2000 is flat at 50, 2001 at 60, 2002 at 70 °F.
+        text = daily_csv(1096, fn=lambda i, d: f"{d.isoformat()},0,{50 + 10 * (d.year - 2000)},40")
+        st = parse_delimited_text(text, "x.csv")["stations"][0]
+
+        def hot(threshold, **kw):
+            return compute_annual_index(st["rows"], st["columns"], "hot", threshold=threshold, **kw)
+
+        r = hot({"mode": "percentile", "value": 95, "baseline": [2000, 2000]})
+        assert r["cutoff_value"] == 50 and r["cutoff"]["baseline"] == [2000, 2000]
+        assert r["values"] == [0, 365, 365]
+        # The baseline may lie outside the analysed years.
+        assert hot({"value": 95, "baseline": [2000, 2001]}, year_start=2002)["cutoff_value"] == 60
+        # Without one, the analysed years are used, as before.
+        assert hot(95)["cutoff_value"] == 70 and hot(95)["cutoff"]["baseline"] is None
+        assert any("does not cover" in n for n in hot({"value": 95, "baseline": [1990, 2000]})["notes"])
+        for bad in ({"value": 95, "baseline": [1950, 1960]}, {"value": 95, "baseline": [2001, 2000]},
+                    {"mode": "fixed", "value": 60, "baseline": [2000, 2001]}):
+            with pytest.raises(ValueError):
+                hot(bad)
+
     def test_heavy_threshold_no_unit_drift(self, synthetic_daily):
         # Day 25 has PRCP=1.002 in (25.4508 mm), between 25.4 mm and 25.5 mm.
         res = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "heavy", 2000, 2000,
