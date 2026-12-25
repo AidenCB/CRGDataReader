@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running checks. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: Python engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.11'
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: python/pyproject.toml
+
+      - name: Install engine and test dependencies
+        run: uv pip install -e "./python[test]"
+
+      - name: Test
+        working-directory: python
+        run: python -m pytest
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      # The two halves of `npm run build`, side by side. Both always finish, so
+      # one run reports type errors and bundling errors together.
+      - name: Typecheck and build
+        run: |
+          npm run typecheck & typecheck=$!
+          npx --no-install vite build & build=$!
+          status=0
+          wait "$typecheck" || { echo "::error::Typecheck failed"; status=1; }
+          wait "$build" || { echo "::error::Vite build failed"; status=1; }
+          exit "$status"

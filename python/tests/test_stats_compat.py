@@ -63,7 +63,6 @@ def test_linregress_parity_and_edge_cases():
     for x in [
         0.08 * t + rng.normal(0.0, 3.0, size=t.size),
         -0.02 * t + rng.normal(0.0, 10.0, size=t.size),
-        np.full(t.size, 7.5),
         2.5 * t - 10.0,
         np.array([1.0, 3.0, 2.0]),
     ]:
@@ -75,6 +74,14 @@ def test_linregress_parity_and_edge_cases():
         assert got.rvalue == pytest.approx(float(ref.rvalue), rel=1e-12, abs=1e-12)
         assert got.stderr == pytest.approx(float(ref.stderr), rel=1e-12, abs=1e-12)
         assert got.pvalue == pytest.approx(float(ref.pvalue), rel=1e-11, abs=1e-12)
+
+
+def test_linregress_constant_series_stays_finite():
+    # SciPy 1.16+ returns NaN here; the engine reports "no trend" instead.
+    t = np.arange(1940, 2025, dtype=float)
+    got = linregress(t, np.full(t.size, 7.5))
+    assert (got.slope, got.intercept) == (0.0, 7.5)
+    assert (got.rvalue, got.pvalue, got.stderr) == (0.0, 1.0, 0.0)
 
 
 def test_rankdata_parity_with_ties():
