@@ -6,6 +6,7 @@ import type { ParseResult, PyStation } from '../types';
 import { climate } from '../worker/climateClient';
 import { EngineNotice } from './EngineNotice';
 import { PencilIcon } from './Icons';
+import { preloadPlotly } from './PlotlyChart';
 
 type FormatChoice = 'auto' | 'annual_series' | 'generic';
 
@@ -92,6 +93,19 @@ export function ImportScreen() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  // Once stations are in, the workspace is next: load the chart library while this screen is idle.
+  // A restored session has stations before the engine is up, so wait for that download first.
+  const idleWithStations = stations.length > 0 && !working;
+  useEffect(() => {
+    if (!idleWithStations) return undefined;
+    let active = true;
+    void climate.whenReady().then(() => {
+      if (active) preloadPlotly();
+    });
+    return () => {
+      active = false;
+    };
+  }, [idleWithStations]);
   const sheetsRef = useRef(state.sheets);
   sheetsRef.current = state.sheets;
   const stationsRef = useRef(stations);

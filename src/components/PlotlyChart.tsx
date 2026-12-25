@@ -5,9 +5,19 @@ let plotlyPromise: Promise<PlotlyStatic> | null = null;
 
 export function loadPlotly(): Promise<PlotlyStatic> {
   if (!plotlyPromise) {
-    plotlyPromise = import('plotly.js-dist-min').then((m) => (m as unknown as { default: PlotlyStatic }).default ?? (m as unknown as PlotlyStatic));
+    plotlyPromise = import('plotly.js-dist-min')
+      .then((m) => (m as unknown as { default: PlotlyStatic }).default ?? (m as unknown as PlotlyStatic))
+      .catch((e: unknown) => {
+        plotlyPromise = null; // A dropped connection must not break every later chart.
+        throw e;
+      });
   }
   return plotlyPromise;
+}
+
+/** Fetches the chart library ahead of the first chart. Failures are left for the chart to report. */
+export function preloadPlotly(): void {
+  void loadPlotly().catch(() => undefined);
 }
 
 export interface PlotHandle {
@@ -22,11 +32,20 @@ interface Props {
   className?: string;
 }
 
+/** A draw that failed, with the inputs it was for. */
+interface Failure extends Pick<Props, 'data' | 'layout' | 'height'> {
+  message: string;
+}
+
 const CONFIG = { displayModeBar: false, responsive: true, displaylogo: false, scrollZoom: false };
 
 export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ data, layout, height, ariaLabel, className }, ref) {
   const el = useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const failed = failure !== null;
+
+  // New inputs deserve a fresh try. The failure's own re-render keeps the same inputs, so this cannot loop.
+  if (failure && (failure.data !== data || failure.layout !== layout || failure.height !== height)) setFailure(null);
 
   useImperativeHandle(ref, () => ({
     async downloadPng(filename: string) {
@@ -44,29 +63,37 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
   }));
 
   useEffect(() => {
+    if (failed) return undefined; // The error is showing, so there is no chart element to draw into.
     let alive = true;
     loadPlotly()
       .then((Plotly) => {
         if (alive && el.current) return Plotly.react(el.current, data, { ...layout, height, autosize: true }, CONFIG);
         return undefined;
       })
-      .catch((e: unknown) => alive && setFailed(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (alive) setFailure({ message: e instanceof Error ? e.message : String(e), data, layout, height });
+      });
     return () => {
       alive = false;
     };
-  }, [data, layout, height]);
+  }, [data, layout, height, failed]);
 
   useEffect(() => {
     const node = el.current;
     return () => {
-      if (node) void loadPlotly().then((P) => P.purge(node));
+      if (node) plotlyPromise?.then((P) => P.purge(node)).catch(() => undefined);
     };
-  }, []);
+  }, [failed]);
 
-  if (failed) {
+  if (failure) {
     return (
       <div className="chart-error" style={{ height }} role="alert">
-        The chart could not be drawn ({failed}).
+        <span>
+          The chart could not be drawn ({failure.message}).{' '}
+          <button type="button" className="link-btn" onClick={() => setFailure(null)}>
+            Try again
+          </button>
+        </span>
       </div>
     );
   }

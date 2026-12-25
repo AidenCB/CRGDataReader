@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useScope, useStore, type Tab } from '../state/store';
 import { EngineNotice } from './EngineNotice';
+import { preloadPlotly } from './PlotlyChart';
 
 export const TABS: { id: Tab; label: string }[] = [
   { id: 'quality', label: 'Data & Quality' },
@@ -41,6 +42,9 @@ export function WorkspaceHeader({ shiftedStations }: { shiftedStations: Record<s
   const scope = useScope();
   const { settings, stations } = state;
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Load the chart library while the first analysis runs, not after it.
+  useEffect(preloadPlotly, []);
 
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
     let next = -1;
