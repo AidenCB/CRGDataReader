@@ -6,7 +6,7 @@ import type { CellValue, SheetColumn, SheetDoc, SheetRow, SheetSnapshot } from '
 import type { Settings, StationMeta } from './store';
 
 const DB_NAME = 'crg-datareader';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const KV = 'kv';
 const STATIONS = 'stations';
 
