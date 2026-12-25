@@ -1,5 +1,9 @@
-# Original scripts
+# Legacy scripts & Streamlit app
 
-This folder contains the command-line reader and wavelet-analysis scripts that preceded `DataReaderWeb.py`.
+This folder archives earlier versions of `CRGDataReader` that preceded the React + TypeScript + Pyodide workbench:
 
-The repository does not run or import these files. Use `DataReaderWeb.py` as the current application entry point.
+- `DataReaderWeb.py` (with `requirements.txt` and `.streamlit/config.toml`) — the previous single-file Streamlit web app.
+- `DataReader.py`, `wavelet_analysis.py`, `WaveletAnalysis(Hot Days).py` — the original CLI data reader and wavelet scripts.
+
+The active web application and Python scientific engine live in `src/` and `python/crg_climate/`. None of the files in `legacy/` are imported or run by the current build.
+
