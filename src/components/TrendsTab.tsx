@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { PlotData } from 'plotly.js-dist-min';
+import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
 import { toCsv } from '../lib/csv';
 import { downloadText } from '../lib/download';

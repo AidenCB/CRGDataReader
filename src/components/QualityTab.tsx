@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react';
-import type { PlotData } from 'plotly.js-dist-min';
+import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
 import { fmtPct, fmtSigned, fmtNum, autoDigits, pText } from '../lib/format';
 import { HOMOG_VARIABLES, useQuality } from '../state/quality';

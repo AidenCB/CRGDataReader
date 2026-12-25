@@ -1,5 +1,5 @@
-// Minimal typings for the parts of plotly.js-dist-min this app uses.
-declare module 'plotly.js-dist-min' {
+// Minimal typings for the parts of plotly.js-cartesian-dist-min this app uses.
+declare module 'plotly.js-cartesian-dist-min' {
   export type PlotData = Record<string, unknown>;
   export type PlotLayout = Record<string, unknown>;
   export type PlotConfig = Record<string, unknown>;
