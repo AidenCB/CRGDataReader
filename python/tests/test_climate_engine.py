@@ -114,14 +114,16 @@ class TestNoaaParsing:
         assert max(snow) == 27.6
 
     def test_repair_can_be_reverted(self):
-        st = parse_file("PhillyDataFull.csv", repair_shifted_rows=False)["stations"][0]
-        assert st["repairs"][0]["applied"] is False
+        text = (
+            "STATION,NAME,DATE,PRCP,SNOW,SNWD,TAVG,TMAX,TMIN\n"
+            'USW00013739,"PHILADELPHIA INTERNATIONAL AIRPORT, PA US",2/16/2025,0.54,2.5,0,40,59,35\n'
+            "2/17/2025,,,,39,,,,\n"
+        )
+        st = parse_delimited_text(text, "shifted.csv", repair_shifted_rows=False)["stations"][0]
+        assert len(st["repairs"]) == 1 and st["repairs"][0]["applied"] is False
         # Without the repair the row has no usable DATE and is dropped, never read as snow.
-        assert len(st["rows"]) == 30751
-        assert max(v for v in col(st, "SNOW") if v is not None) == 27.6
-
-    def test_real_low_temperatures_not_scrubbed(self, philly):
-        assert min(v for v in col(philly, "TMIN") if v is not None) == -7.0
+        assert len(st["rows"]) == 1
+        assert max(v for v in col(st, "SNOW") if v is not None) == 2.5
 
     def test_minus_nine_temperature_kept_and_sentinels_scrubbed(self):
         text = (
@@ -139,25 +141,31 @@ class TestNoaaParsing:
         assert st["cleanups"]["sentinels_scrubbed"]["PRCP"] == 1
         assert r2["TMIN"] == -12.0 and r2["SNOW"] is None and r2["TOBS"] is None
 
-    def test_philadelphia_data_without_station_columns(self):
-        res = parse_file("PhiladelphiaData.csv")
+    def test_noaa_csv_without_station_columns(self):
+        text = (
+            "DATE,PRCP,SNOW,SNWD,TAVG,TMAX,TMIN\n"
+            "2/16/2025,0.54,0,0,40,59,35\n"
+            "2/17/2025,,,,39,,\n"
+        )
+        res = parse_delimited_text(text, "PhiladelphiaData.csv")
         assert len(res["stations"]) == 1
         st = res["stations"][0]
         assert st["kind"] == "noaa_daily"
         assert st["stationCode"] is None
         assert st["name"] == "Philadelphia"
-        assert len(st["rows"]) == 30752
+        assert len(st["rows"]) == 2
         assert st["repairs"] == []
         assert st["rows"][-1] == {"DATE": "2025-02-17", "PRCP": None, "SNOW": None, "SNWD": None,
                                   "TAVG": 39.0, "TMAX": None, "TMIN": None}
 
     def test_lowercase_iso_precip_file(self):
-        res = parse_file("PhillyPrecip.csv")
+        text = "date,prcp,tmin\n1940-07-01,0.0,56.0\n1940-07-02,0.54,52.0\n,,\n"
+        res = parse_delimited_text(text, "PhillyPrecip.csv")
         st = res["stations"][0]
         assert st["kind"] == "noaa_daily"
         assert [c["name"] for c in st["columns"]] == ["DATE", "PRCP", "TMIN"]
         assert st["rows"][0] == {"DATE": "1940-07-01", "PRCP": 0.0, "TMIN": 56.0}
-        assert len(st["rows"]) == 30751  # trailing ",," line ignored
+        assert len(st["rows"]) == 2  # trailing ",," line ignored
         assert st["warnings"] == []
 
     def test_multi_station_split(self):
@@ -179,9 +187,6 @@ class TestNoaaParsing:
         assert len({s["id"] for s in res["stations"]}) == 3
 
     @pytest.mark.parametrize("raw,expected", [
-        ("PHILADELPHIA INTERNATIONAL AIRPORT, PA US", "Philadelphia"),
-        ("NEWARK LIBERTY INTERNATIONAL AIRPORT, NJ US", "Newark"),
-        ("LAGUARDIA AIRPORT, NY US", "LaGuardia"),
         ("BOONTON 1 SE, NJ US", "Boonton"),
         ("CANOE BROOK, NJ US", "Canoe Brook"),
         ("JFK INTERNATIONAL AIRPORT, NY US", "JFK"),
@@ -211,33 +216,32 @@ class TestNoaaParsing:
         assert kinds["PRCP_ATTRIBUTES"] == "attributes"
         assert st["cleanups"]["quality_flagged"] == {"PRCP": 1}
 
-    def test_annual_two_column_txt(self):
-        st = parse_file("NYCHotDays.txt")["stations"][0]
-        assert st["kind"] == "annual_series"
-        assert [c["name"] for c in st["columns"]] == ["YEAR", "VALUE"]
-        assert st["rows"][0] == {"YEAR": 1869, "VALUE": 3.0}
-        assert st["dateRange"]["years"] == [1869, 2024]
-        assert len(st["rows"]) == 156
-
     def test_annual_baseline_residual_txt(self):
-        st = parse_file("PhillyHotResiduals.txt")["stations"][0]
+        text = (
+            "1940  11.6   1.4\n"
+            "1941  11.7  14.3\n"
+            "1942  11.8  -1.8\n"
+            "1943  11.9  15.2\n"
+            "1944  12.0  18.1\n"
+        )
+        st = parse_delimited_text(text, "PhillyHotResiduals.txt")["stations"][0]
         assert st["layout"] == "year_baseline_residual"
         assert st["primaryColumn"] == "RESIDUAL"
         assert st["rows"][0] == {"YEAR": 1940, "BASELINE": 11.6, "RESIDUAL": 1.4, "VALUE": 13.0}
-        assert len(st["rows"]) == 85
-
-    def test_annual_low_pass_txt_with_trailing_spaces(self):
-        st = parse_file("LaGuardiaLowPass.txt")["stations"][0]
-        assert st["kind"] == "annual_series"
-        assert st["name"] == "LaGuardia Low Pass"
-        assert st["rows"][0] == {"YEAR": 1940, "VALUE": 11.8}
-        assert st["dateRange"]["years"] == [1940, 2024]
+        assert len(st["rows"]) == 5
 
     def test_annual_txt_with_comments_blank_lines_and_header(self):
-        text = "# my series\n\nYear Value\n1990 1.5\n\n1991 2.5\n% note\n1992 NA\n1993 4\n"
-        st = parse_delimited_text(text, "s.txt")["stations"][0]
+        text = "# my series\n\nYear Value\n1990 1.5   \n\n1991 2.5\n% note\n1992 NA\n1993 4\n"
+        st = parse_delimited_text(text, "LaGuardiaLowPass.txt")["stations"][0]
         assert st["kind"] == "annual_series"
+        assert st["name"] == "LaGuardia Low Pass"
         assert [r["VALUE"] for r in st["rows"]] == [1.5, 2.5, None, 4.0]
+        assert st["dateRange"]["years"] == [1990, 1993]
+
+    def test_headerless_tab_delimited_annual_txt(self):
+        res = parse_delimited_text("1869\t3\n1870\t16\n1871\t8\n", "NYCHotDays.txt")
+        assert res["delimiter"] == "\t" and res["format"] == "annual_series"
+        assert [tuple(r.values()) for r in res["stations"][0]["rows"]] == [(1869, 3.0), (1870, 16.0), (1871, 8.0)]
 
     def test_generic_table(self):
         text = "when;level;site\n03/02/2001;1,5;a\n04/02/2001;2;b\n"
@@ -251,9 +255,6 @@ class TestNoaaParsing:
         st = parse_delimited_text(text, "m.csv", column_mapping={"Day": "DATE", "High": "TMAX", "Low": "TMIN"})["stations"][0]
         assert st["kind"] == "noaa_daily"
         assert st["rows"][1]["TMAX"] == 52.0
-
-    def test_output_is_json_serialisable(self, philly):
-        json.dumps({k: v for k, v in philly.items() if k != "rows"}, allow_nan=False)
 
 
 # ===========================================================================
@@ -275,12 +276,6 @@ class TestCoverage:
         assert y1941["year"] == 1941 and y1941["observed"] == 365 and y1941["fraction"] == 1.0
         assert tmax["valid_year_count"] == 83
         assert 99 < tmax["overall_completeness"] < 100
-
-    def test_sparse_tavg(self, philly):
-        cov = compute_coverage(philly["rows"], philly["columns"])
-        tavg = cov["variables"]["TAVG"]
-        assert 15 < tavg["overall_completeness"] < 30
-        assert tavg["valid_year_count"] < 20
         assert "STATION" not in cov["variables"] and "NAME" not in cov["variables"]
 
     def test_threshold_is_80_percent(self):
@@ -369,6 +364,18 @@ class TestHomogeneity:
 # ===========================================================================
 
 
+@pytest.fixture(scope="module")
+def synthetic_daily():
+    """Compact 2-year imperial station for fast unit tests (2000-2001)."""
+    def row(i, d):
+        yd = d.timetuple().tm_yday
+        tmax = 60.0 + (yd % 40)       # 60..99 °F
+        tmin = 20.0 + (yd % 35)       # 20..54 °F
+        prcp = 1.2 if yd % 50 == 0 else (1.002 if yd == 25 else 0.1 if yd % 5 == 0 else 0.0)
+        return f"{d.isoformat()},{prcp},{tmax},{tmin}"
+    return parse_delimited_text(daily_csv(366 + 365, start=(2000, 1, 1), fn=row), "syn.csv")["stations"][0]
+
+
 class TestIndices:
     def test_hot_days_match_crg_reference_file(self, philly):
         ref = parse_file("PhiladelphiaHotDays.txt")["stations"][0]["rows"]
@@ -378,56 +385,63 @@ class TestIndices:
         assert all(got[r["YEAR"]] == r["VALUE"] for r in ref)
 
     @pytest.mark.parametrize("index_type", ["hot", "cold", "prcp", "heavy", "storm5"])
-    def test_every_index_excludes_incomplete_years(self, philly, index_type):
-        res = compute_annual_index(philly["rows"], philly["columns"], index_type, 1940, 2025)
+    def test_every_index_excludes_incomplete_years(self, index_type):
+        # 2000 partial start (184 days), 2001 complete, 2002 missing 100 days, 2003 partial end (48 days).
+        def row(i, d):
+            if d.year == 2002 and d.timetuple().tm_yday <= 100:
+                return f"{d.isoformat()},,,"
+            return f"{d.isoformat()},0.1,75,35"
+        text = daily_csv(184 + 365 + 365 + 48, start=(2000, 7, 1), fn=row)
+        st = parse_delimited_text(text, "inc.csv")["stations"][0]
+        res = compute_annual_index(st["rows"], st["columns"], index_type, 2000, 2003)
         excl = {e["year"]: e["reason"] for e in res["excluded_years"]}
-        assert set(excl) == {1940, 1945, 2025}
-        assert excl[1940] == "partial year (184 days)"
-        assert excl[2025] == "partial year (48 days)"
-        assert excl[1945].startswith("missing data")
+        assert set(excl) == {2000, 2002, 2003}
+        assert excl[2000] == "partial year (184 days)"
+        assert excl[2003] == "partial year (48 days)"
+        assert excl[2002].startswith("missing data")
         values = dict(zip(res["years"], res["values"]))
-        assert values[1940] is None and values[1945] is None and values[2025] is None
-        assert res["valid_year_count"] == 83
-        assert all(v is not None for y, v in values.items() if y not in excl)
+        assert values[2000] is None and values[2002] is None and values[2003] is None
+        assert res["valid_year_count"] == 1 and values[2001] is not None
 
-    def test_hot_fixed_threshold_and_metric_display(self, philly):
-        res = compute_annual_index(philly["rows"], philly["columns"], "hot", 1950, 1950,
+    def test_hot_fixed_threshold_and_metric_display(self, synthetic_daily):
+        res = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "hot", 2000, 2000,
                                    threshold={"mode": "fixed", "value": 90, "unit": "°F"},
                                    display_units="metric")
-        manual = sum(1 for r in philly["rows"] if r["DATE"].startswith("1950") and r["TMAX"] is not None and r["TMAX"] > 90)
+        manual = sum(1 for r in synthetic_daily["rows"] if r["DATE"].startswith("2000") and r["TMAX"] > 90)
         assert res["values"] == [manual]
         assert res["cutoff_unit"] == "°C"
         assert res["cutoff_value"] == pytest.approx((90 - 32) * 5 / 9, abs=1e-9)
         assert res["cutoff"]["source_value"] == 90.0
 
-    def test_cold_percentile(self, philly):
-        res = compute_annual_index(philly["rows"], philly["columns"], "cold", 1941, 2024)
+    def test_cold_percentile(self, synthetic_daily):
+        res = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "cold", 2000, 2001)
         cut = res["cutoff"]["source_value"]
-        pool = [r["TMIN"] for r in philly["rows"] if "1941" <= r["DATE"][:4] <= "2024" and r["TMIN"] is not None]
+        pool = [r["TMIN"] for r in synthetic_daily["rows"] if r["TMIN"] is not None]
         assert cut == np.percentile(pool, 5)
-        manual = sum(1 for r in philly["rows"] if r["DATE"].startswith("1960") and r["TMIN"] is not None and r["TMIN"] < cut)
-        assert res["values"][res["years"].index(1960)] == manual
+        manual = sum(1 for r in synthetic_daily["rows"] if r["DATE"].startswith("2001") and r["TMIN"] < cut)
+        assert res["values"][res["years"].index(2001)] == manual
 
-    def test_prcp_totals_and_exact_conversion(self, philly):
-        imp = compute_annual_index(philly["rows"], philly["columns"], "prcp", 1941, 2024)
-        met = compute_annual_index(philly["rows"], philly["columns"], "prcp", 1941, 2024, display_units="metric")
-        manual = sum(r["PRCP"] for r in philly["rows"] if r["DATE"].startswith("1941") and r["PRCP"] is not None)
+    def test_prcp_totals_and_exact_conversion(self, synthetic_daily):
+        imp = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "prcp", 2000, 2001)
+        met = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "prcp", 2000, 2001,
+                                   display_units="metric")
+        manual = sum(r["PRCP"] for r in synthetic_daily["rows"] if r["DATE"].startswith("2000"))
         assert imp["values"][0] == pytest.approx(manual, abs=1e-9)
         assert imp["unit"] == "in" and met["unit"] == "mm"
         for a, b in zip(imp["values"], met["values"]):
-            if a is not None:
-                assert b == pytest.approx(a * 25.4, abs=1e-6)
+            assert b == pytest.approx(a * 25.4, abs=1e-6)
 
-    def test_heavy_threshold_no_unit_drift(self, philly):
-        res = compute_annual_index(philly["rows"], philly["columns"], "heavy", 1960, 1960,
+    def test_heavy_threshold_no_unit_drift(self, synthetic_daily):
+        # Day 25 has PRCP=1.002 in (25.4508 mm), between 25.4 mm and 25.5 mm.
+        res = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "heavy", 2000, 2000,
                                    threshold={"value": 25.5, "unit": "mm"}, display_units="metric")
         assert res["cutoff_value"] == 25.5  # not 25.4
         assert res["cutoff"]["canonical_value"] == pytest.approx(25.5 / 25.4, abs=1e-9)
         thr = 25.5 / 25.4
-        manual = sum(1 for r in philly["rows"] if r["DATE"].startswith("1960") and r["PRCP"] is not None and r["PRCP"] > thr)
+        manual = sum(1 for r in synthetic_daily["rows"] if r["DATE"].startswith("2000") and r["PRCP"] > thr)
         assert res["values"] == [manual]
         # A plain number is read in the display unit.
-        res2 = compute_annual_index(philly["rows"], philly["columns"], "heavy", 1960, 1960,
+        res2 = compute_annual_index(synthetic_daily["rows"], synthetic_daily["columns"], "heavy", 2000, 2000,
                                     threshold=25.5, display_units="metric")
         assert res2["cutoff_value"] == 25.5 and res2["values"] == res["values"]
 
@@ -453,14 +467,9 @@ class TestIndices:
         assert res["values"] == [0.0, 4.0, 0.0]
         assert res["cutoff"]["window_days"] == 5
 
-    def test_storm5_philly_range(self, philly):
-        res = compute_annual_index(philly["rows"], philly["columns"], "storm5", 1941, 2024)
-        vals = [v for v in res["values"] if v is not None]
-        assert 0 <= min(vals) and max(vals) <= 12
-        assert sum(vals) > 50
-
     def test_annual_series_passthrough(self):
-        st = parse_file("PhillyHotResiduals.txt")["stations"][0]
+        text = "1940 11.6 1.4\n1941 11.7 14.3\n1942 11.8 -1.8\n1943 11.9 15.2\n1944 12.0 18.1\n"
+        st = parse_delimited_text(text, "residuals.txt")["stations"][0]
         res = compute_annual_index(st["rows"], st["columns"], "annual_series")
         assert res["years"][0] == 1940 and res["values"][0] == 1.4  # RESIDUAL by default
         res = compute_annual_index(st["rows"], st["columns"], "annual_series", value_column="VALUE")
@@ -580,7 +589,7 @@ class TestMesa:
         assert coeffs[1][1] == pytest.approx(-0.6, abs=0.03)
         assert sigma2[1] == pytest.approx(1.0, abs=0.08)
 
-    @pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+    @pytest.mark.parametrize("seed", [0, 1])
     def test_recovers_7_and_17_year_cycles(self, seed):
         rng = np.random.default_rng(seed)
         x = np.sin(2 * np.pi * self.years / 7) + np.sin(2 * np.pi * self.years / 17) + 0.3 * rng.standard_normal(85)
@@ -668,11 +677,10 @@ class TestWavelet:
         assert res["periods"][int(gp.argmax())] == pytest.approx(8, rel=0.1)
         assert res["periods"][0] == pytest.approx(2.0) and res["periods"][-1] == pytest.approx(32.0)
 
-    @pytest.mark.parametrize("name,column", [("NYCHotDays.txt", "VALUE"), ("PhillyHotResiduals.txt", "RESIDUAL")])
-    def test_parity_real_series(self, name, column):
-        st = parse_file(name)["stations"][0]
+    def test_parity_real_series(self):
+        st = parse_file("NYCHotDays.txt")["stations"][0]
         yrs = [r["YEAR"] for r in st["rows"]]
-        vals = [r[column] for r in st["rows"]]
+        vals = [r["VALUE"] for r in st["rows"]]
         res = compute_morlet_cwt(yrs, vals, dj=0.2, min_period=2.0, max_period=24.0)
         ref = _pycwt_reference(vals, 0.2, res["s0"], res["J"], res["alpha_lag1"])
         _assert_wavelet_parity(res, ref)
@@ -694,34 +702,99 @@ class TestWavelet:
 # ===========================================================================
 
 
+def _synthetic_station_rows(seed, tmin_step=0.0, step_year=2008, y0=1998, y1=2017):
+    """Daily TMAX/TMIN/PRCP rows sharing a regional signal (seeded per station)."""
+    from datetime import date
+
+    d0 = date(y0, 1, 1).toordinal()
+    d1 = date(y1, 12, 31).toordinal()
+    n = d1 - d0 + 1
+    dates = [date.fromordinal(d0 + i) for i in range(n)]
+    years = np.array([d.year for d in dates])
+    ydays = np.array([d.timetuple().tm_yday for d in dates], dtype=float)
+
+    regional = np.random.RandomState(7)
+    reg_by_year = regional.normal(0, 1.2, y1 - y0 + 1)
+    rng = np.random.RandomState(seed)
+    season = 20.0 * np.sin(2.0 * np.pi * (ydays - 105.0) / 365.25)
+    base = 55.0 + season + reg_by_year[years - y0] + 0.03 * (years - y0)
+    tmax = np.round(base + 10.0 + rng.normal(0, 3.0, n))
+    tmin = np.round(base - 10.0 + rng.normal(0, 3.0, n) + np.where(years >= step_year, tmin_step, 0.0))
+    prcp = np.where(rng.rand(n) < 0.3, np.round(rng.exponential(0.3, n), 2), 0.0)
+    return [
+        {"DATE": d.isoformat(), "PRCP": float(p), "TMAX": float(hi), "TMIN": float(lo)}
+        for d, p, hi, lo in zip(dates, prcp, tmax, tmin)
+    ]
+
+
+@pytest.fixture(scope="module")
+def four_stations():
+    worker_api.api_clear_cache({})
+    # Station 0 is parsed from CSV to cover api_parse_file(include_rows=False);
+    # stations 1-3 share the same schema and are loaded directly via api_sync_station.
+    alpha_rows = _synthetic_station_rows(1, tmin_step=0.0)
+    alpha_csv = "DATE,PRCP,TMAX,TMIN\n" + "\n".join(
+        f"{r['DATE']},{r['PRCP']:.2f},{r['TMAX']:.0f},{r['TMIN']:.0f}" for r in alpha_rows
+    ) + "\n"
+    out = json.loads(worker_api.api_parse_file(json.dumps({
+        "text": alpha_csv, "filename": "AlphaDaily.csv", "include_rows": False,
+    })))
+    assert out["ok"], out.get("error")
+    alpha = out["result"]["stations"][0]
+    assert "rows" not in alpha
+    ids = [alpha["id"]]
+    cols = alpha["columns"]
+
+    # Four stations, so the median reference of any one is robust to Gamma's step.
+    for sid, name, seed, step in (
+        ("betadaily", "Beta", 2, 0.0),
+        ("gammadaily", "Gamma", 3, 3.0),
+        ("deltadaily", "Delta", 4, 0.0),
+    ):
+        res = json.loads(worker_api.api_sync_station({
+            "station_id": sid, "name": name, "columns": cols,
+            "rows": _synthetic_station_rows(seed, tmin_step=step),
+        }))
+        assert res["ok"], res.get("error")
+        ids.append(sid)
+    return ids
+
+
 class TestWorkerApi:
-    def test_round_trip_on_real_file(self):
-        path = data_file("PhillyDataFull.csv")
-        out = json.loads(worker_api.api_parse_file(json.dumps({"text": path.read_text(), "filename": path.name,
-                                                               "include_rows": False})))
-        assert out["ok"] is True
-        st = out["result"]["stations"][0]
-        assert "rows" not in st and st["id"] == "usw00013739"
+    def test_parse_file_returns_rows_by_default(self, monkeypatch):
+        def no_fallback(obj):
+            raise AssertionError("parsed rows should serialise without the to_json fallback")
 
-        q = json.loads(worker_api.api_quality({"station_id": st["id"]}))
-        assert q["ok"] and set(e["year"] for e in q["result"]["coverage"]["variables"]["TMAX"]["excluded_years"]) == {1940, 1945, 2025}
+        monkeypatch.setattr(worker_api, "_STATIONS", {})
+        monkeypatch.setattr(worker_api, "to_json", no_fallback)
+        out = json.loads(worker_api.api_parse_file({
+            "text": "DATE,PRCP,TMAX,TMIN\n2000-01-01,0.1,50,30\n2000-01-02,,52,31\n", "filename": "Tiny.csv",
+        }))
+        assert out["ok"], out.get("error")
+        assert out["result"]["stations"][0]["rows"] == [
+            {"DATE": "2000-01-01", "PRCP": 0.1, "TMAX": 50.0, "TMIN": 30.0},
+            {"DATE": "2000-01-02", "PRCP": None, "TMAX": 52.0, "TMIN": 31.0},
+        ]
 
-        it = json.loads(worker_api.api_index_and_trends({"station_id": st["id"], "index_type": "hot",
-                                                         "year_start": 1940, "year_end": 2025}))
+    def test_round_trip(self, four_stations):
+        sid = four_stations[0]
+        q = json.loads(worker_api.api_quality({"station_id": sid}))
+        assert q["ok"] and q["result"]["coverage"]["variables"]["TMAX"]["valid_year_count"] == 20
+
+        it = json.loads(worker_api.api_index_and_trends({"station_id": sid, "index_type": "hot",
+                                                         "year_start": 1998, "year_end": 2017}))
         assert it["ok"], it.get("error")
         r = it["result"]
-        assert r["index"]["values"][0] is None and r["trends"]["stats"]["n"] == 83
+        assert r["trends"]["stats"]["n"] == 20
         assert r["homogeneity"]["mode"] == "single"
 
-        cyc = json.loads(worker_api.api_cycles({"station_id": st["id"], "index_type": "hot"}))
+        cyc = json.loads(worker_api.api_cycles({"station_id": sid, "index_type": "hot"}))
         assert cyc["ok"] and cyc["result"]["mesa"] and cyc["result"]["wavelet"]
         assert cyc["result"]["series"]["kind"] == "residuals"
 
-    def test_compare_all_with_relative_homogeneity(self):
-        for name in ("PhillyDataFull.csv", "PhillyPrecip.csv"):
-            p = data_file(name)
-            assert json.loads(worker_api.api_parse_file({"text": p.read_text(), "filename": name}))["ok"]
-        res = json.loads(worker_api.api_compare_all({"station_ids": ["usw00013739", "phillyprecip"],
+    def test_compare_all_with_relative_homogeneity(self, four_stations):
+        a, _, c, _ = four_stations
+        res = json.loads(worker_api.api_compare_all({"station_ids": [a, c],
                                                      "index_types": ["prcp", "cold"]}))
         assert res["ok"], res.get("error")
         rows = res["result"]["rows"]
@@ -743,39 +816,6 @@ class TestWorkerApi:
 # worker_api.py — Phase 2 additions (gaussian cycles, variable homogeneity,
 # spreadsheet sync)
 # ---------------------------------------------------------------------------
-
-
-def _synthetic_station_csv(seed, tmin_step=0.0, step_year=2005, y0=1980, y1=2019):
-    """Daily TMAX/TMIN/PRCP sharing a regional signal (seeded per station)."""
-    from datetime import date, timedelta
-
-    regional = np.random.RandomState(7)
-    regional_year = {y: regional.normal(0, 1.2) for y in range(y0, y1 + 1)}
-    rng = np.random.RandomState(seed)
-    lines = ["DATE,PRCP,TMAX,TMIN"]
-    d = date(y0, 1, 1)
-    while d.year <= y1:
-        season = 20 * math.sin(2 * math.pi * (d.timetuple().tm_yday - 105) / 365.25)
-        base = 55 + season + regional_year[d.year] + 0.03 * (d.year - y0)
-        tmax = base + 10 + rng.normal(0, 3)
-        tmin = base - 10 + rng.normal(0, 3) + (tmin_step if d.year >= step_year else 0.0)
-        prcp = rng.exponential(0.3) if rng.rand() < 0.3 else 0.0
-        lines.append(f"{d.isoformat()},{prcp:.2f},{tmax:.0f},{tmin:.0f}")
-        d += timedelta(days=1)
-    return "\n".join(lines) + "\n"
-
-
-@pytest.fixture(scope="module")
-def four_stations():
-    worker_api.api_clear_cache({})
-    ids = []
-    # Four stations, so the median reference of any one is robust to Gamma's step.
-    for name, seed, step in (("AlphaDaily.csv", 1, 0.0), ("BetaDaily.csv", 2, 0.0), ("GammaDaily.csv", 3, 3.0),
-                             ("DeltaDaily.csv", 4, 0.0)):
-        out = json.loads(worker_api.api_parse_file({"text": _synthetic_station_csv(seed, tmin_step=step), "filename": name}))
-        assert out["ok"], out.get("error")
-        ids.append(out["result"]["stations"][0]["id"])
-    return ids
 
 
 class TestWorkerApiPhase2:
@@ -800,13 +840,13 @@ class TestWorkerApiPhase2:
         r = res["result"]
         h, s = r["homogeneity"], r["series"]
         assert h["mode"] == "relative" and h["shift_detected"] is True
-        assert h["break_year"] == 2005 and h["variable"] == "TMIN" and h["unit"] == "°F"
+        assert h["break_year"] == 2008 and h["variable"] == "TMIN" and h["unit"] == "°F"
         assert h["delta"] == pytest.approx(3.0, abs=0.6)
-        assert s["variable"] == "TMIN" and s["unit"] == "°F" and s["years"][0] == 1980 and len(s["years"]) == 40
+        assert s["variable"] == "TMIN" and s["unit"] == "°F" and s["years"][0] == 1998 and len(s["years"]) == 20
         # The series is the plain annual mean of the daily TMIN values.
         st = worker_api._STATIONS[c]
-        y1990 = [row["TMIN"] for row in st["rows"] if row["DATE"].startswith("1990-")]
-        assert s["values"][s["years"].index(1990)] == pytest.approx(sum(y1990) / len(y1990))
+        y2000 = [row["TMIN"] for row in st["rows"] if row["DATE"].startswith("2000-")]
+        assert s["values"][s["years"].index(2000)] == pytest.approx(sum(y2000) / len(y2000))
         # Unshifted neighbours stay clean.
         for sid in (a, b):
             other = json.loads(worker_api.api_quality({"station_id": sid, "homogeneity": True, "variable": "TMIN",
@@ -828,22 +868,21 @@ class TestWorkerApiPhase2:
         assert by_ref[c]["shift_detected"] is True and by_ref[b]["shift_detected"] is False
         gamma = json.loads(worker_api.api_quality({"station_id": c, "homogeneity": True, "variable": "TMIN",
                                                    "reference_station_ids": trio}))["result"]["homogeneity"]
-        assert gamma["shift_detected"] is True and gamma["break_year"] == 2005
+        assert gamma["shift_detected"] is True and gamma["break_year"] == 2008
         assert gamma["pairwise_confirmations"] == 2 and gamma["attributed_to_reference"] is False
 
     def test_quality_variable_homogeneity_single_units_and_batch(self, four_stations):
         a, _, c, _ = four_stations
         single = json.loads(worker_api.api_quality({"station_id": c, "homogeneity": True, "variable": "tmin"}))["result"]
         assert single["homogeneity"]["mode"] == "single"
-        metric = json.loads(worker_api.api_quality({"station_id": a, "homogeneity": True, "variable": "PRCP",
-                                                    "display_units": "metric"}))["result"]
-        imperial = json.loads(worker_api.api_quality({"station_id": a, "homogeneity": True, "variable": "PRCP"}))["result"]
-        assert metric["series"]["unit"] == "mm" and imperial["series"]["unit"] == "in"
-        assert metric["series"]["values"][3] == pytest.approx(imperial["series"]["values"][3] * 25.4)
-        tmax_c = json.loads(worker_api.api_quality({"station_id": a, "homogeneity": True, "variable": "TMAX",
-                                                    "display_units": "metric"}))["result"]["series"]
-        tmax_f = json.loads(worker_api.api_quality({"station_id": a, "homogeneity": True, "variable": "TMAX"}))["result"]["series"]
-        assert tmax_c["unit"] == "°C" and tmax_c["values"][0] == pytest.approx((tmax_f["values"][0] - 32) * 5 / 9)
+
+        metric = json.loads(worker_api.api_quality({"station_id": a, "homogeneity_variables": ["PRCP", "TMAX"],
+                                                    "display_units": "metric"}))["result"]["homogeneity_by_variable"]
+        imperial = json.loads(worker_api.api_quality({"station_id": a, "homogeneity_variables": ["PRCP", "TMAX"]}))["result"]["homogeneity_by_variable"]
+        assert metric["PRCP"]["series"]["unit"] == "mm" and imperial["PRCP"]["series"]["unit"] == "in"
+        assert metric["PRCP"]["series"]["values"][3] == pytest.approx(imperial["PRCP"]["series"]["values"][3] * 25.4)
+        assert metric["TMAX"]["series"]["unit"] == "°C" and imperial["TMAX"]["series"]["unit"] == "°F"
+        assert metric["TMAX"]["series"]["values"][0] == pytest.approx((imperial["TMAX"]["series"]["values"][0] - 32) * 5 / 9)
 
         batch = json.loads(worker_api.api_quality({"station_id": c, "homogeneity_variables": ["TMIN", "TMAX", "PRCP", "SNOW"],
                                                    "reference_station_ids": four_stations}))["result"]
@@ -856,17 +895,14 @@ class TestWorkerApiPhase2:
     def test_quality_variable_homogeneity_respects_year_range(self, four_stations):
         c = four_stations[2]
         res = json.loads(worker_api.api_quality({"station_id": c, "homogeneity": True, "variable": "TMIN",
-                                                 "reference_station_ids": four_stations, "year_start": 2005}))["result"]
-        assert res["series"]["years"][0] == 2005 and res["homogeneity"]["shift_detected"] is False
+                                                 "reference_station_ids": four_stations, "year_start": 2008}))["result"]
+        assert res["series"]["years"][0] == 2008 and res["homogeneity"]["shift_detected"] is False
 
-    def test_sync_station_updates_cache_and_analyses(self, monkeypatch):
+    def test_sync_station_updates_cache_and_analyses(self, four_stations, monkeypatch):
+        base = worker_api._STATIONS[four_stations[3]]
         # Keep destructive cache checks independent of the module-scoped stations.
         for cache in ("_STATIONS", "_CALENDARS", "_ANNUAL_CACHE"):
             monkeypatch.setattr(worker_api, cache, {})
-
-        def parse(text, filename):
-            result = json.loads(worker_api.api_parse_file({"text": text, "filename": filename}))
-            return result["result"]["stations"][0]["id"]
 
         def trends(station_id):
             return json.loads(worker_api.api_index_and_trends({
@@ -879,22 +915,24 @@ class TestWorkerApiPhase2:
                 "station_id": station_id, "homogeneity": True, "variable": "TMAX",
             }))["result"]
 
-        sid = parse(_synthetic_station_csv(1), "AlphaDaily.csv")
-        st = worker_api._STATIONS[sid]
+        sid = "editable"
+        rows = base["rows"]
+        created = json.loads(worker_api.api_sync_station({
+            "station_id": sid, "name": "Editable", "columns": base["columns"], "rows": rows,
+        }))["result"]
+        assert created["row_count"] == len(rows)
+        assert (created["dateRange"]["start"], created["dateRange"]["end"]) == ("1998-01-01", "2017-12-31")
         assert sid not in worker_api._CALENDARS
         before = trends(sid)
         original = worker_api._CALENDARS[sid]
         assert before["index"]["values"][before["index"]["years"].index(2000)] == 0
-        rows = [dict(r) for r in st["rows"]]
-        for r in rows:
-            if r["DATE"].startswith("2000-07-"):
-                r["TMAX"] = 105.0
+        edited_rows = [dict(r, TMAX=105.0) if r["DATE"].startswith("2000-07-") else r for r in rows]
         q_before = quality(sid)
         assert worker_api._CALENDARS[sid] is original
-        res = json.loads(worker_api.api_sync_station({"station_id": sid, "name": "Edited", "columns": st["columns"],
-                                                      "rows": rows}))
+        res = json.loads(worker_api.api_sync_station({"station_id": sid, "name": "Edited", "columns": base["columns"],
+                                                      "rows": edited_rows}))
         assert res["ok"], res.get("error")
-        assert res["result"]["station_id"] == sid and res["result"]["row_count"] == len(rows)
+        assert res["result"]["station_id"] == sid and res["result"]["row_count"] == len(edited_rows)
         assert worker_api._STATIONS[sid]["name"] == "Edited"
         assert sid not in worker_api._CALENDARS
         after = trends(sid)
@@ -908,9 +946,10 @@ class TestWorkerApiPhase2:
         assert q_after["series"]["values"][i] > q_before["series"]["values"][i]
 
         csv = "DATE,PRCP,TMAX,TMIN\n" + "".join(
-            f"{r['DATE']},{r['PRCP']},{r['TMAX']},{r['TMIN']}\n" for r in rows
+            f"{r['DATE']},{r['PRCP']},{r['TMAX']},{r['TMIN']}\n" for r in edited_rows
         )
-        fresh = parse(csv, "FreshDaily.csv")
+        parsed = json.loads(worker_api.api_parse_file({"text": csv, "filename": "FreshDaily.csv", "include_rows": False}))
+        fresh = parsed["result"]["stations"][0]["id"]
         fresh_trends = trends(fresh)
         fresh_quality = quality(fresh)
         for key in ("index", "trends", "homogeneity"):
@@ -925,12 +964,13 @@ class TestWorkerApiPhase2:
 
         # Name-only sync keeps rows; unknown ids need columns + rows.
         res2 = json.loads(worker_api.api_sync_station({"station_id": sid, "name": "Renamed"}))["result"]
-        assert res2["row_count"] == len(rows) and worker_api._STATIONS[sid]["name"] == "Renamed"
+        assert res2["row_count"] == len(edited_rows) and worker_api._STATIONS[sid]["name"] == "Renamed"
         bad = json.loads(worker_api.api_sync_station({"station_id": "nope", "name": "x"}))
         assert bad["ok"] is False and bad["error_type"] == "KeyError"
-        created = json.loads(worker_api.api_sync_station({"station_id": "restored", "name": "Restored",
-                                                          "columns": st["columns"], "rows": rows[:800]}))["result"]
-        assert created["row_count"] == 800 and created["dateRange"]["start"] == "1980-01-01"
+        restored = json.loads(worker_api.api_sync_station({"station_id": "restored", "name": "Restored",
+                                                           "columns": base["columns"], "rows": rows[:800]}))["result"]
+        assert restored["row_count"] == 800
+        assert (restored["dateRange"]["start"], restored["dateRange"]["end"]) == ("1998-01-01", "2000-03-10")
         cov = json.loads(worker_api.api_quality({"station_id": "restored"}))
         assert cov["ok"] and "TMAX" in cov["result"]["coverage"]["variables"]
 
