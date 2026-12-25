@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { tryFastXlsxToCsv } from '../lib/xlsxFast';
 import { generateSampleFiles } from '../state/sampleData';
 import { adoptParsed, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
 import { useStore } from '../state/store';
@@ -50,21 +51,25 @@ async function readSources(files: File[]): Promise<{ sources: SourceText[]; erro
   for (const file of files) {
     try {
       if (/\.(xlsx|xls)$/i.test(file.name)) {
-        const XLSX = await import('xlsx');
-        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-        const sheets = wb.SheetNames.map((n) => {
-          const ws = wb.Sheets[n];
-          // Write every date cell as ISO so day/month order and 2-digit years cannot be misread.
-          for (const addr of Object.keys(ws)) {
-            if (addr[0] === '!') continue;
-            const cell = ws[addr] as { t?: string; z?: string; w?: string };
-            if (cell.t === 'd') {
-              cell.z = 'yyyy-mm-dd';
-              delete cell.w;
+        const buffer = await file.arrayBuffer();
+        let sheets = /\.xlsx$/i.test(file.name) ? await tryFastXlsxToCsv(buffer) : null;
+        if (!sheets) {
+          const XLSX = await import('xlsx');
+          const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+          sheets = wb.SheetNames.map((n) => {
+            const ws = wb.Sheets[n];
+            // Write every date cell as ISO so day/month order and 2-digit years cannot be misread.
+            for (const addr of Object.keys(ws)) {
+              if (addr[0] === '!') continue;
+              const cell = ws[addr] as { t?: string; z?: string; w?: string };
+              if (cell.t === 'd') {
+                cell.z = 'yyyy-mm-dd';
+                delete cell.w;
+              }
             }
-          }
-          return { n, csv: XLSX.utils.sheet_to_csv(ws, { blankrows: false }) };
-        }).filter((s) => s.csv.replace(/[,\s]/g, '') !== '');
+            return { n, csv: XLSX.utils.sheet_to_csv(ws, { blankrows: false }) };
+          }).filter((s) => s.csv.replace(/[,\s]/g, '') !== '');
+        }
         if (!sheets.length) errors.push(`${file.name}: the workbook has no data.`);
         for (const s of sheets) {
           sources.push({ name: sheets.length > 1 ? `${stem(file.name)} ${s.n}.csv` : `${stem(file.name)}.csv`, text: s.csv });
