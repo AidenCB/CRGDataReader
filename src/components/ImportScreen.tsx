@@ -97,7 +97,14 @@ export function ImportScreen() {
   // A restored session has stations before the engine is up, so wait for that download first.
   const idleWithStations = stations.length > 0 && !working;
   useEffect(() => {
-    if (idleWithStations) void climate.whenReady().then(preloadPlotly);
+    if (!idleWithStations) return undefined;
+    let active = true;
+    void climate.whenReady().then(() => {
+      if (active) preloadPlotly();
+    });
+    return () => {
+      active = false;
+    };
   }, [idleWithStations]);
   const sheetsRef = useRef(state.sheets);
   sheetsRef.current = state.sheets;

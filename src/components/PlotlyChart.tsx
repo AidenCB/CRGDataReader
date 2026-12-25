@@ -32,12 +32,20 @@ interface Props {
   className?: string;
 }
 
+/** A draw that failed, with the inputs it was for. */
+interface Failure extends Pick<Props, 'data' | 'layout' | 'height'> {
+  message: string;
+}
+
 const CONFIG = { displayModeBar: false, responsive: true, displaylogo: false, scrollZoom: false };
 
 export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ data, layout, height, ariaLabel, className }, ref) {
   const el = useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const failed = failure !== null;
+
+  // New inputs deserve a fresh try. The failure's own re-render keeps the same inputs, so this cannot loop.
+  if (failure && (failure.data !== data || failure.layout !== layout || failure.height !== height)) setFailure(null);
 
   useImperativeHandle(ref, () => ({
     async downloadPng(filename: string) {
@@ -55,38 +63,34 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
   }));
 
   useEffect(() => {
+    if (failed) return undefined; // The error is showing, so there is no chart element to draw into.
     let alive = true;
     loadPlotly()
       .then((Plotly) => {
         if (alive && el.current) return Plotly.react(el.current, data, { ...layout, height, autosize: true }, CONFIG);
         return undefined;
       })
-      .catch((e: unknown) => alive && setFailed(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (alive) setFailure({ message: e instanceof Error ? e.message : String(e), data, layout, height });
+      });
     return () => {
       alive = false;
     };
-  }, [data, layout, height, attempt]);
+  }, [data, layout, height, failed]);
 
   useEffect(() => {
     const node = el.current;
     return () => {
       if (node) plotlyPromise?.then((P) => P.purge(node)).catch(() => undefined);
     };
-  }, [attempt]);
+  }, [failed]);
 
-  if (failed) {
+  if (failure) {
     return (
       <div className="chart-error" style={{ height }} role="alert">
         <span>
-          The chart could not be drawn ({failed}).{' '}
-          <button
-            type="button"
-            className="link-btn"
-            onClick={() => {
-              setFailed(null);
-              setAttempt((n) => n + 1);
-            }}
-          >
+          The chart could not be drawn ({failure.message}).{' '}
+          <button type="button" className="link-btn" onClick={() => setFailure(null)}>
             Try again
           </button>
         </span>
