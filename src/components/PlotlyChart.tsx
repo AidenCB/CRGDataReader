@@ -5,9 +5,19 @@ let plotlyPromise: Promise<PlotlyStatic> | null = null;
 
 export function loadPlotly(): Promise<PlotlyStatic> {
   if (!plotlyPromise) {
-    plotlyPromise = import('plotly.js-dist-min').then((m) => (m as unknown as { default: PlotlyStatic }).default ?? (m as unknown as PlotlyStatic));
+    plotlyPromise = import('plotly.js-dist-min')
+      .then((m) => (m as unknown as { default: PlotlyStatic }).default ?? (m as unknown as PlotlyStatic))
+      .catch((e: unknown) => {
+        plotlyPromise = null; // A dropped connection must not break every later chart.
+        throw e;
+      });
   }
   return plotlyPromise;
+}
+
+/** Fetches the chart library ahead of the first chart. Failures are left for the chart to report. */
+export function preloadPlotly(): void {
+  void loadPlotly().catch(() => undefined);
 }
 
 export interface PlotHandle {
@@ -27,6 +37,7 @@ const CONFIG = { displayModeBar: false, responsive: true, displaylogo: false, sc
 export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ data, layout, height, ariaLabel, className }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useImperativeHandle(ref, () => ({
     async downloadPng(filename: string) {
@@ -54,19 +65,31 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
     return () => {
       alive = false;
     };
-  }, [data, layout, height]);
+  }, [data, layout, height, attempt]);
 
   useEffect(() => {
     const node = el.current;
     return () => {
-      if (node) void loadPlotly().then((P) => P.purge(node));
+      if (node) plotlyPromise?.then((P) => P.purge(node)).catch(() => undefined);
     };
-  }, []);
+  }, [attempt]);
 
   if (failed) {
     return (
       <div className="chart-error" style={{ height }} role="alert">
-        The chart could not be drawn ({failed}).
+        <span>
+          The chart could not be drawn ({failed}).{' '}
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              setFailed(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Try again
+          </button>
+        </span>
       </div>
     );
   }
