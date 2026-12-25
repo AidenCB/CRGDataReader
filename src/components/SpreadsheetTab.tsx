@@ -1,6 +1,6 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { parseClipboard, toCsv, toTsv } from '../lib/csv';
+import { toCsv, toTsv } from '../lib/csv';
 import { downloadText } from '../lib/download';
 import { colLetter, fmtInt, safeFileName } from '../lib/format';
 import {
@@ -20,63 +20,26 @@ import {
 } from '../state/sheet';
 import { useScope, useStore, type StationMeta } from '../state/store';
 import { ColumnPopover } from './ColumnPopover';
-
-const ROW_H = 26;
-const HEAD_H = 40;
-const GUTTER_W = 66;
-const MIN_W = 48;
-const MAX_W = 480;
-
-const FILLS = [
-  { name: 'Yellow', color: '#FEF9C3' },
-  { name: 'Peach', color: '#FFEDD5' },
-  { name: 'Mint', color: '#DCFCE7' },
-  { name: 'Sky', color: '#E0F2FE' },
-  { name: 'Rose', color: '#FCE7F3' },
-];
-
-type Filter = 'all' | 'missing' | 'edited' | 'highlighted';
-
-interface Pos {
-  r: number;
-  c: number;
-}
-interface Selection {
-  anchor: Pos;
-  focus: Pos;
-  rowMode: boolean;
-}
-interface Editing {
-  r: number;
-  c: number;
-  text: string;
-  /** "enter" mode (started by typing): arrow keys commit and move. */
-  typed: boolean;
-}
-
-function defaultWidth(t: ColType): number {
-  return t === 'date' ? 108 : t === 'text' ? 150 : 88;
-}
-
-function rect(sel: Selection) {
-  return {
-    r0: Math.min(sel.anchor.r, sel.focus.r),
-    r1: Math.max(sel.anchor.r, sel.focus.r),
-    c0: Math.min(sel.anchor.c, sel.focus.c),
-    c1: Math.max(sel.anchor.c, sel.focus.c),
-  };
-}
-
-function clampPos(p: Pos, rows: number, cols: number): Pos {
-  return { r: Math.max(0, Math.min(p.r, rows - 1)), c: Math.max(0, Math.min(p.c, cols - 1)) };
-}
-
-function sourceUnitsText(st: StationMeta, cols: SheetColumn[]): string {
-  const su = st.sourceUnits;
-  if (su.temperature && su.precipitation) return `${su.temperature}, ${su.precipitation}`;
-  const units = [...new Set(cols.map((c) => c.unit).filter(Boolean))];
-  return units.length ? units.join(', ') : 'as imported';
-}
+import { SheetFooter, SheetGrid } from './spreadsheet/SheetGrid';
+import { SheetToolbar } from './spreadsheet/SheetToolbar';
+import {
+  applyPaste,
+  clampPos,
+  computeAggregates,
+  defaultWidth,
+  GUTTER_W,
+  HEAD_H,
+  MAX_W,
+  MIN_W,
+  rect,
+  ROW_H,
+  sourceUnitsText,
+  type Editing,
+  type Filter,
+  type Pos,
+  type Selection,
+} from './spreadsheet/types';
+import { useSheetClipboard } from './spreadsheet/useSheetClipboard';
 
 export function SpreadsheetTab() {
   const { state } = useStore();
@@ -160,7 +123,6 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     return out;
   }, [cols, widthOf]);
 
-  // Keep the selection inside the current view.
   const nRows = view.length;
   const nCols = cols.length;
   const safeSel = useMemo<Selection>(() => {
@@ -315,7 +277,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     if (how !== 'blur') focusGrid();
   };
 
-  // ---------- range operations ----------
+  // ---------- range & clipboard operations ----------
   const rangeCells = (): { row: SheetRow; col: SheetColumn }[] => {
     const out: { row: SheetRow; col: SheetColumn }[] = [];
     for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) if (view[r] && cols[c]) out.push({ row: view[r], col: cols[c] });
@@ -362,112 +324,35 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   };
 
   const paste = (text: string) => {
-    const grid = parseClipboard(text);
-    const single = grid.length === 1 && grid[0].length === 1;
-    const multiCell = R.r1 > R.r0 || R.c1 > R.c0;
-    const changes: { rowId: number; colKey: string; value: CellValue }[] = [];
-    let invalid = 0;
-    let added: SheetRow[] = [];
-    let nextRowId = doc.nextRowId;
-
-    if (single && multiCell) {
-      for (const { row, col } of rangeCells()) {
-        const res = coerce(col.type, grid[0][0]);
-        if (!res.ok) invalid++;
-        else changes.push({ rowId: row.id, colKey: col.key, value: res.value });
-      }
-    } else {
-      const r0 = R.r0;
-      const c0 = R.c0;
-      const needed = r0 + grid.length - nRows;
-      if (needed > 0 && filter === 'all') {
-        added = Array.from({ length: needed }, () => {
-          const c: Record<string, CellValue> = {};
-          for (const col of cols) c[col.key] = null;
-          return { id: nextRowId++, c };
-        });
-      }
-      const target = filter === 'all' ? [...view, ...added] : view;
-      grid.forEach((line, i) => {
-        const row = target[r0 + i];
-        if (!row) return;
-        line.forEach((raw, j) => {
-          const col = cols[c0 + j];
-          if (!col) return;
-          const res = coerce(col.type, raw);
-          if (!res.ok) invalid++;
-          else changes.push({ rowId: row.id, colKey: col.key, value: res.value });
-        });
-      });
-      setSel({ anchor: { r: r0, c: c0 }, focus: { r: Math.min(r0 + grid.length - 1, target.length - 1), c: Math.min(c0 + (grid[0]?.length ?? 1) - 1, nCols - 1) }, rowMode: false });
-    }
-
-    // One undo step for the whole paste (including appended rows).
-    const baseRows = added.length ? [...rows, ...added] : rows;
-    const byRow = new Map<number, Record<string, CellValue>>();
-    for (const ch of changes) byRow.set(ch.rowId, { ...(byRow.get(ch.rowId) ?? {}), [ch.colKey]: ch.value });
-    const edited = { ...snap.edited };
-    let n = 0;
-    const nextRows = baseRows.map((r) => {
-      const m = byRow.get(r.id);
-      if (!m) return r;
-      let diff = false;
-      for (const [k, v] of Object.entries(m)) {
-        if ((r.c[k] ?? null) !== v) {
-          diff = true;
-          n++;
-          edited[cellKey(r.id, k)] = 1;
-        }
-      }
-      return diff ? { ...r, c: { ...r.c, ...m } } : r;
+    const res = applyPaste({
+      text,
+      selectionRect: R,
+      filter,
+      rows,
+      view,
+      cols,
+      prevEdited: snap.edited,
+      nextRowId: doc.nextRowId,
     });
-    if (n || added.length) commit({ rows: nextRows, edited }, { nextRowId });
+    if (res.nextSelection) setSel(res.nextSelection);
+    if (res.changed || res.addedCount) commit({ rows: res.nextRows, edited: res.edited }, { nextRowId: res.nextRowId });
     say(
-      `Pasted ${fmtInt(n)} cell${n === 1 ? '' : 's'}${added.length ? ` (${added.length} new row${added.length === 1 ? '' : 's'})` : ''}.` +
-        (invalid ? ` ${fmtInt(invalid)} value${invalid === 1 ? '' : 's'} did not match the column type and ${invalid === 1 ? 'was' : 'were'} skipped.` : ''),
-      invalid > 0,
+      `Pasted ${fmtInt(res.changed)} cell${res.changed === 1 ? '' : 's'}${res.addedCount ? ` (${res.addedCount} new row${res.addedCount === 1 ? '' : 's'})` : ''}.` +
+        (res.invalid ? ` ${fmtInt(res.invalid)} value${res.invalid === 1 ? '' : 's'} did not match the column type and ${res.invalid === 1 ? 'was' : 'were'} skipped.` : ''),
+      res.invalid > 0,
     );
   };
 
-  // Clipboard events (fire for Cmd/Ctrl+C/X/V while the grid has focus).
-  const handlers = useRef<{ copy: () => string; cut: () => string; paste: (t: string) => void }>({ copy: () => '', cut: () => '', paste: () => undefined });
-  handlers.current = {
+  useSheetClipboard(scrollRef, R, {
     copy: () => rangeTsv(),
     cut: () => {
       const t = rangeTsv();
       clearRange();
       return t;
     },
-    paste: (t: string) => paste(t),
-  };
-  useEffect(() => {
-    const owns = () => document.activeElement === scrollRef.current;
-    const onCopy = (e: ClipboardEvent) => {
-      if (!owns() || !e.clipboardData) return;
-      e.preventDefault();
-      e.clipboardData.setData('text/plain', handlers.current.copy());
-      const n = (R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1);
-      setMessage({ text: `Copied ${fmtInt(n)} cell${n === 1 ? '' : 's'}.` });
-    };
-    const onCut = (e: ClipboardEvent) => {
-      if (!owns() || !e.clipboardData) return;
-      e.preventDefault();
-      e.clipboardData.setData('text/plain', handlers.current.cut());
-    };
-    const onPaste = (e: ClipboardEvent) => {
-      if (!owns() || !e.clipboardData) return;
-      e.preventDefault();
-      handlers.current.paste(e.clipboardData.getData('text/plain'));
-    };
-    document.addEventListener('copy', onCopy);
-    document.addEventListener('cut', onCut);
-    document.addEventListener('paste', onPaste);
-    return () => {
-      document.removeEventListener('copy', onCopy);
-      document.removeEventListener('cut', onCut);
-      document.removeEventListener('paste', onPaste);
-    };
-  }, [R.r0, R.r1, R.c0, R.c1]);
+    paste: (t) => paste(t),
+    onCopied: (text) => setMessage({ text }),
+  });
 
   // ---------- rows ----------
   const insertRow = () => {
@@ -539,7 +424,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
       const sorted = [...rows].sort((a, b) => {
         const ea = a.c[col.key] === null || a.c[col.key] === undefined;
         const eb = b.c[col.key] === null || b.c[col.key] === undefined;
-        if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1; // blanks last either way
+        if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
         return sign * compareCells(col.type, a.c[col.key] ?? null, b.c[col.key] ?? null);
       });
       commit({ rows: sorted });
@@ -649,7 +534,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
       setSel({ anchor: { r: 0, c: 0 }, focus: { r: nRows - 1, c: nCols - 1 }, rowMode: false });
       return;
     }
-    if (mod && ['c', 'C', 'v', 'V', 'x', 'X'].includes(k)) return; // native clipboard events
+    if (mod && ['c', 'C', 'v', 'V', 'x', 'X'].includes(k)) return;
     switch (k) {
       case 'ArrowUp':
         e.preventDefault();
@@ -750,33 +635,8 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     setPopover((p) => (p?.c === ci ? null : { c: ci, rect: el.getBoundingClientRect() }));
   };
 
-  // ---------- aggregates ----------
-  const aggregates = useMemo(() => {
-    const cells = (R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1);
-    if (cells < 2) return null;
-    let count = 0;
-    let numeric = 0;
-    let sum = 0;
-    const units = new Set<string>();
-    for (let r = R.r0; r <= R.r1; r++) {
-      const row = view[r];
-      if (!row) continue;
-      for (let c = R.c0; c <= R.c1; c++) {
-        const col = cols[c];
-        const v = row.c[col.key];
-        if (v === null || v === undefined || v === '') continue;
-        count++;
-        if (isNumericType(col.type) && typeof v === 'number' && col.kind !== 'year') {
-          numeric++;
-          sum += v;
-          units.add(col.unit ?? '');
-        }
-      }
-    }
-    return { count, numeric, sum, avg: numeric ? sum / numeric : null, mixed: units.size > 1, unit: units.size === 1 ? [...units][0] : '' };
-  }, [R.r0, R.r1, R.c0, R.c1, view, cols]);
-
-  // ---------- repaired-row footer ----------
+  // ---------- aggregates & repair ----------
+  const aggregates = useMemo(() => computeAggregates(R, view, cols), [R.r0, R.r1, R.c0, R.c1, view, cols]);
   const repair = activeRow && snap.repaired[activeRow.id] ? doc.repairsByRow[activeRow.id] : null;
   const revertRepair = () => {
     if (!activeRow || !repair) return;
@@ -794,385 +654,119 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     say('Repair reverted: the row is back as it was in the file. Without a valid date the analyses skip it. Undo re-applies the repair.');
   };
 
-  // ---------- exports ----------
   const exportCsv = (rowsToExport: SheetRow[], suffix: string) => {
     const header = cols.map((c) => c.name);
     const body = rowsToExport.map((r) => cols.map((c) => displayValue(c, r.c[c.key] ?? null)));
     downloadText(`${safeFileName(st.name)}${suffix}.csv`, toCsv(header, body), 'text/csv');
   };
 
-  // ---------- render ----------
-  const vRows = rowV.getVirtualItems();
-  const vCols = colV.getVirtualItems();
-  const canUndo = doc.past.length > 0;
-  const canRedo = doc.future.length > 0;
   const activeAddr = activeRow && activeCol ? `${colLetter(active.c)}${rowPos.get(activeRow.id) ?? active.r + 1}` : '—';
   const activeValue = activeRow && activeCol ? editText(activeCol, activeRow.c[activeCol.key] ?? null) : '';
   const barValue = editing ? editing.text : barDraft ?? activeValue;
-  const boxStyle = (r0: number, r1: number, c0: number, c1: number): CSSProperties => ({
-    top: HEAD_H + r0 * ROW_H - 1,
-    left: colStarts[c0] - 1,
-    width: colStarts[c1 + 1] - colStarts[c0] + 1,
-    height: (r1 - r0 + 1) * ROW_H + 1,
-  });
 
   return (
     <div>
-      <div className="sheet-toolbar">
-        <div className="sheet-filters">
-          <input
-            type="search"
-            className="sheet-search"
-            placeholder="Find date or value…"
-            aria-label="Find a date or value (Enter for next match)"
-            value={find}
-            onChange={(e) => setFind(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                findNext(e.shiftKey);
-              }
-            }}
-          />
-          {deferredFind && <span className="find-count">{fmtInt(matchCount)} match{matchCount === 1 ? '' : 'es'}</span>}
-          <div className="seg-filter" role="group" aria-label="Row filter">
-            {(
-              [
-                ['all', 'All'],
-                ['missing', 'Missing'],
-                ['edited', 'Repaired / Edited'],
-                ['highlighted', 'Highlighted'],
-              ] as [Filter, string][]
-            ).map(([f, label]) => (
-              <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="swatch-bar" role="group" aria-label="Cell fill colour">
-            <span className="lbl">Fill</span>
-            <button type="button" className="fill-swatch none" title="No fill" aria-label="No fill" onClick={() => applyFill(null)} />
-            {FILLS.map((f) => (
-              <button
-                key={f.color}
-                type="button"
-                className="fill-swatch"
-                style={{ background: f.color }}
-                title={`${f.name} fill`}
-                aria-label={`${f.name} fill`}
-                onClick={() => applyFill(f.color)}
-              />
-            ))}
-          </div>
-        </div>
-        <div className="sheet-actions">
-          <button type="button" className="btn-outline" onClick={insertRow}>
-            + Row
-          </button>
-          <button type="button" className="btn-outline" disabled={!canUndo} onClick={() => dispatch({ type: 'sheetUndo', id: st.id })} title="Undo (Ctrl/Cmd+Z)">
-            Undo
-          </button>
-          <button type="button" className="btn-outline" disabled={!canRedo} onClick={() => dispatch({ type: 'sheetRedo', id: st.id })} title="Redo (Ctrl/Cmd+Shift+Z)">
-            Redo
-          </button>
-          <button
-            type="button"
-            className="btn-outline"
-            disabled={doc.current === doc.baseline}
-            onClick={() => {
-              dispatch({ type: 'sheetReset', id: st.id });
-              say('Reverted to the imported data. Undo restores your edits.');
-            }}
-          >
-            Reset
-          </button>
-          {filter !== 'all' && (
-            <button type="button" className="btn-outline" disabled={!view.length} onClick={() => exportCsv(view, `_${filter}`)}>
-              Export Filtered CSV
-            </button>
-          )}
-          <button type="button" className="btn-maroon sm" onClick={() => exportCsv(rows, '')}>
-            Export CSV
-          </button>
-        </div>
-      </div>
+      <SheetToolbar
+        find={find}
+        deferredFind={deferredFind}
+        matchCount={matchCount}
+        filter={filter}
+        canUndo={doc.past.length > 0}
+        canRedo={doc.future.length > 0}
+        canReset={doc.current !== doc.baseline}
+        hasVisibleRows={view.length > 0}
+        deleteCount={deleteTargets.length}
+        hiddenDeleteCount={hiddenTargets}
+        activeAddr={activeAddr}
+        barValue={barValue}
+        barDisabled={!activeRow || !activeCol}
+        onFindChange={setFind}
+        onFindNext={findNext}
+        onFilterChange={setFilter}
+        onApplyFill={applyFill}
+        onInsertRow={insertRow}
+        onUndo={() => dispatch({ type: 'sheetUndo', id: st.id })}
+        onRedo={() => dispatch({ type: 'sheetRedo', id: st.id })}
+        onReset={() => {
+          dispatch({ type: 'sheetReset', id: st.id });
+          say('Reverted to the imported data. Undo restores your edits.');
+        }}
+        onExportFiltered={() => exportCsv(view, `_${filter}`)}
+        onExportAll={() => exportCsv(rows, '')}
+        onDeleteRows={deleteRows}
+        onClearRowSelection={() => {
+          setChecked(new Set());
+          setSel((s) => ({ ...s, rowMode: false, anchor: s.focus }));
+        }}
+        onBarFocus={() => setBarDraft(activeValue)}
+        onBarChange={(v) => (editing ? setEditing({ ...editing, text: v }) : setBarDraft(v))}
+        onBarCommit={() => {
+          const d = barDraftRef.current;
+          if (d !== null && d !== activeValue && !commitEdit(d)) return;
+          setBarDraft(null);
+          focusGrid();
+        }}
+        onBarCancel={() => {
+          setBarDraft(null);
+          focusGrid();
+        }}
+        onBarBlur={() => {
+          const d = barDraftRef.current;
+          setBarDraft(null);
+          if (d !== null && d !== activeValue) commitEdit(d);
+        }}
+      />
 
-      {deleteTargets.length > 0 && (
-        <div className="sel-banner">
-          <span>
-            {fmtInt(deleteTargets.length)} row{deleteTargets.length === 1 ? '' : 's'} selected
-            {hiddenTargets > 0 && <span className="amber-text"> · {fmtInt(hiddenTargets)} hidden by the current filter</span>}
-          </span>
-          <span className="btn-group">
-            <button type="button" className="btn-outline sm" onClick={deleteRows}>
-              Delete rows
-            </button>
-            <button
-              type="button"
-              className="btn-outline sm"
-              onClick={() => {
-                setChecked(new Set());
-                setSel((s) => ({ ...s, rowMode: false, anchor: s.focus }));
-              }}
-            >
-              Clear
-            </button>
-          </span>
-        </div>
-      )}
+      <SheetGrid
+        stationName={st.name}
+        scrollRef={scrollRef}
+        headRefs={headRefs}
+        snap={snap}
+        cols={cols}
+        view={view}
+        rowPos={rowPos}
+        colStarts={colStarts}
+        totalW={totalW}
+        totalH={totalH}
+        vRows={rowV.getVirtualItems()}
+        vCols={colV.getVirtualItems()}
+        filter={filter}
+        selectionRect={R}
+        active={active}
+        rowMode={safeSel.rowMode}
+        checked={checked}
+        popoverCol={popover?.c ?? null}
+        editing={editing}
+        deferredFind={deferredFind}
+        matchesCell={matchesCell}
+        onGridKey={onGridKey}
+        onSelectAll={() => {
+          focusGrid();
+          setSel({ anchor: { r: 0, c: 0 }, focus: { r: Math.max(0, nRows - 1), c: Math.max(0, nCols - 1) }, rowMode: false });
+        }}
+        onOpenColumn={openColumn}
+        onStartResize={startResize}
+        onCellDown={onCellDown}
+        onCellOver={onCellOver}
+        onCellDoubleClick={() => startEdit()}
+        onGutterDown={onGutterDown}
+        onToggleChecked={toggleChecked}
+        onEditingTextChange={(text) => editing && setEditing({ ...editing, text })}
+        onFinishEdit={finishEdit}
+      />
 
-      <div className="formula-bar">
-        <div className="cell-addr" aria-label="Active cell">
-          {activeAddr}
-        </div>
-        <input
-          type="text"
-          className="formula-input"
-          aria-label="Active cell value"
-          value={barValue}
-          disabled={!activeRow || !activeCol}
-          onFocus={() => setBarDraft(activeValue)}
-          onChange={(e) => (editing ? setEditing({ ...editing, text: e.target.value }) : setBarDraft(e.target.value))}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              const d = barDraftRef.current;
-              if (d !== null && d !== activeValue && !commitEdit(d)) return;
-              setBarDraft(null);
-              focusGrid();
-            } else if (e.key === 'Escape') {
-              setBarDraft(null);
-              focusGrid();
-            }
-          }}
-          onBlur={() => {
-            const d = barDraftRef.current;
-            setBarDraft(null);
-            if (d !== null && d !== activeValue) commitEdit(d);
-          }}
-        />
-      </div>
-
-      <div
-        ref={scrollRef}
-        className="grid-scroll"
-        tabIndex={0}
-        role="grid"
-        aria-label={`${st.name} data`}
-        aria-rowcount={nRows + 1}
-        aria-colcount={nCols + 1}
-        aria-activedescendant={activeRow ? `cell-${active.r}-${active.c}` : undefined}
-        onKeyDown={onGridKey}
-      >
-        <div className="grid-inner" style={{ width: totalW, height: totalH }}>
-          <div className="grid-head" role="row" style={{ width: totalW }}>
-            <div
-              className="grid-corner"
-              style={{ width: GUTTER_W }}
-              title="Select all"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                focusGrid();
-                setSel({ anchor: { r: 0, c: 0 }, focus: { r: Math.max(0, nRows - 1), c: Math.max(0, nCols - 1) }, rowMode: false });
-              }}
-            />
-            {vCols.map((vc) => {
-              const col = cols[vc.index];
-              const inRange = vc.index >= R.c0 && vc.index <= R.c1 && (R.r1 - R.r0 > 0 || R.c1 - R.c0 > 0);
-              return (
-                <button
-                  key={col.key}
-                  type="button"
-                  role="columnheader"
-                  ref={(el) => {
-                    if (el) headRefs.current.set(vc.index, el);
-                    else headRefs.current.delete(vc.index);
-                  }}
-                  className={`col-head${popover?.c === vc.index ? ' open' : inRange ? ' in-range' : ''}`}
-                  style={{ left: vc.start, width: vc.size }}
-                  aria-haspopup="dialog"
-                  aria-expanded={popover?.c === vc.index}
-                  onClick={() => openColumn(vc.index)}
-                >
-                  <span className="col-letter">{colLetter(vc.index)}</span>
-                  <span className="col-name">
-                    {col.name} {col.unit && <span className="col-unit">{col.unit}</span>}
-                  </span>
-                </button>
-              );
-            })}
-            {vCols.map((vc) => (
-              <div
-                key={`rz-${cols[vc.index].key}`}
-                className="col-resize"
-                style={{ left: vc.start + vc.size }}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={`Resize column ${colLetter(vc.index)}`}
-                onPointerDown={(e) => startResize(e, vc.index)}
-              />
-            ))}
-          </div>
-
-          {nRows === 0 && (
-            <div className="grid-empty" style={{ top: HEAD_H }}>
-              {filter === 'all' ? 'This sheet has no rows.' : 'No rows match this filter.'}
-            </div>
-          )}
-
-          <div onPointerDown={onCellDown} onPointerOver={onCellOver} onDoubleClick={() => startEdit()}>
-            {vRows.map((vr) => {
-              const row = view[vr.index];
-              if (!row) return null;
-              const isChecked = checked.has(row.id);
-              const repaired = !!snap.repaired[row.id];
-              const rowInRange = vr.index >= R.r0 && vr.index <= R.r1;
-              return (
-                <div key={row.id} className="grid-row" role="row" style={{ top: vr.start, width: totalW }}>
-                  <div
-                    className={`row-gutter${rowInRange && safeSel.rowMode ? ' in-range' : ''}`}
-                    style={{ width: GUTTER_W }}
-                    role="rowheader"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      onGutterDown(e, vr.index);
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      aria-label={`Select row ${rowPos.get(row.id)}`}
-                      tabIndex={-1}
-                      onChange={() => toggleChecked(row.id)}
-                      onPointerDown={(e) => e.stopPropagation()}
-                    />
-                    <span>{fmtInt(rowPos.get(row.id) ?? 0)}</span>
-                  </div>
-                  {vCols.map((vc) => {
-                    const col = cols[vc.index];
-                    const v = row.c[col.key] ?? null;
-                    const k = cellKey(row.id, col.key);
-                    const fill = snap.fills[k];
-                    const inRange = rowInRange && vc.index >= R.c0 && vc.index <= R.c1 && (R.r1 > R.r0 || R.c1 > R.c0);
-                    const cls =
-                      'cell' +
-                      (isNumericType(col.type) ? ' num' : '') +
-                      (v === null || v === '' ? ' empty' : '') +
-                      (snap.edited[k] ? ' edited' : '') +
-                      (repaired ? ' repaired' : '') +
-                      (isChecked ? ' checked' : '') +
-                      (inRange ? ' in-range' : '') +
-                      (deferredFind && matchesCell(col, v) ? ' found' : '');
-                    return (
-                      <div
-                        key={col.key}
-                        id={`cell-${vr.index}-${vc.index}`}
-                        role="gridcell"
-                        aria-selected={inRange || (vr.index === active.r && vc.index === active.c)}
-                        className={cls}
-                        data-r={vr.index}
-                        data-c={vc.index}
-                        style={{ left: vc.start, width: vc.size, ...(fill ? { backgroundColor: fill } : null) }}
-                      >
-                        {v === null ? '' : displayValue(col, v)}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-
-          {nRows > 0 && nCols > 0 && (R.r1 > R.r0 || R.c1 > R.c0) && <div className="range-box" style={boxStyle(R.r0, R.r1, R.c0, R.c1)} />}
-          {nRows > 0 && nCols > 0 && !editing && <div className="active-box" style={boxStyle(active.r, active.r, active.c, active.c)} />}
-          {editing && cols[editing.c] && (
-            <input
-              className="cell-editor"
-              autoFocus
-              aria-label={`Edit ${colLetter(editing.c)}${rowPos.get(view[editing.r]?.id ?? -1) ?? ''}`}
-              style={{
-                top: HEAD_H + editing.r * ROW_H,
-                left: colStarts[editing.c],
-                width: Math.max(colStarts[editing.c + 1] - colStarts[editing.c], 120),
-                textAlign: isNumericType(cols[editing.c].type) ? 'right' : 'left',
-              }}
-              value={editing.text}
-              onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-              onFocus={(e) => {
-                const len = e.target.value.length;
-                e.target.setSelectionRange(len, len);
-              }}
-              onBlur={() => finishEdit('blur')}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  finishEdit(e.shiftKey ? 'shift-enter' : 'enter');
-                } else if (e.key === 'Tab') {
-                  e.preventDefault();
-                  finishEdit(e.shiftKey ? 'shift-tab' : 'tab');
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  finishEdit('cancel');
-                } else if (editing.typed && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-                  e.preventDefault();
-                  const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key as 'ArrowUp'];
-                  finishEdit('arrow', d[0], d[1]);
-                }
-              }}
-            />
-          )}
-        </div>
-      </div>
-
-      <div className="sheet-footer">
-        <span>
-          Showing {fmtInt(view.length)} of {fmtInt(rows.length)} rows · Source units ({sourceUnitsText(st, cols)})
-        </span>
-        {aggregates && (
-          <span className="agg" aria-live="polite">
-            <span>Count {fmtInt(aggregates.count)}</span>
-            {aggregates.numeric > 0 && (
-              <>
-                <span>
-                  Sum {Number(aggregates.sum.toFixed(4)).toLocaleString('en-US')}
-                  {!aggregates.mixed && aggregates.unit ? ` ${aggregates.unit}` : ''}
-                </span>
-                <span>
-                  Avg {Number((aggregates.avg ?? 0).toFixed(3)).toLocaleString('en-US')}
-                  {!aggregates.mixed && aggregates.unit ? ` ${aggregates.unit}` : ''}
-                </span>
-                {aggregates.mixed && <span className="amber-text">mixed units</span>}
-              </>
-            )}
-          </span>
-        )}
-      </div>
-      {repair && (
-        <div className="sheet-footer" style={{ display: 'block' }}>
-          <span className="repair-note">
-            <span>Row {fmtInt(rowPos.get(activeRow!.id) ?? 0)} was repaired from shifted columns.</span>
-            <button type="button" className="link-btn" style={{ fontSize: 11.5 }} onClick={() => setShowOriginal((v) => !v)}>
-              {showOriginal ? 'Hide original' : 'Inspect original'}
-            </button>
-            <span aria-hidden="true">/</span>
-            <button type="button" className="link-btn" style={{ fontSize: 11.5 }} onClick={revertRepair}>
-              Revert repair
-            </button>
-          </span>
-          {showOriginal && (
-            <>
-              <div className="original-row">{Object.values(repair.original_row).join(',')}</div>
-              <div style={{ marginTop: 4 }}>{repair.reason}</div>
-            </>
-          )}
-        </div>
-      )}
-      {message && (
-        <p className={`sheet-message${message.warn ? ' warn' : ''}`} role="status">
-          {message.text}
-        </p>
-      )}
+      <SheetFooter
+        visibleRows={view.length}
+        totalRows={rows.length}
+        sourceUnitsLabel={sourceUnitsText(st, cols)}
+        aggregates={aggregates}
+        repair={repair}
+        activeRowPosition={activeRow ? (rowPos.get(activeRow.id) ?? 0) : 0}
+        showOriginal={showOriginal}
+        onToggleOriginal={() => setShowOriginal((v) => !v)}
+        onRevertRepair={revertRepair}
+        message={message}
+      />
 
       {popover && cols[popover.c] && (
         <ColumnPopover
