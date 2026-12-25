@@ -17,7 +17,7 @@ dev = ["pytest"]
 
 # Only accept releases that have been public for a while. Move this date to update.
 [tool.uv]
-exclude-newer = "2026-12-01"
+exclude-newer = "2026-12-02T00:00:00Z"
 
 # crg-climate is not on PyPI. Always take it from this repo.
 [tool.uv.sources]
