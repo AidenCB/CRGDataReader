@@ -24,6 +24,7 @@ export interface StoredStation {
 // as its difference from `baseline`. Records written before v2 hold the
 // StoredStation itself and are still read as they are. A column whose values do
 // not fit its compact encoding is stored as a plain array, so nothing is lost.
+// The codec functions are exported for scripts/test_storage_codec.mjs.
 // ---------------------------------------------------------------------------
 
 type EncodedColumn =
@@ -111,12 +112,12 @@ function encodeText(rows: SheetRow[], key: string): EncodedColumn | null {
   return { enc: 'dict', dict: [...codes.keys()], idx: codes.size < 255 ? new Uint8Array(idx) : idx };
 }
 
-function encodeColumn(rows: SheetRow[], { key, type }: SheetColumn): EncodedColumn {
+export function encodeColumn(rows: SheetRow[], { key, type }: SheetColumn): EncodedColumn {
   const packed = type === 'date' ? encodeDates(rows, key) : type === 'text' ? encodeText(rows, key) : encodeNumbers(rows, key);
   return packed ?? { enc: 'arr', v: rows.map((r) => r.c[key] ?? null) };
 }
 
-function encodeSnap(snap: SheetSnapshot): EncodedSnap {
+export function encodeSnap(snap: SheetSnapshot): EncodedSnap {
   const { columns, rows, edited, fills, repaired } = snap;
   const ids = rows.map((r) => r.id);
   const rowIds = ids.every((id) => (id | 0) === id) ? Int32Array.from(ids) : ids;
@@ -124,7 +125,7 @@ function encodeSnap(snap: SheetSnapshot): EncodedSnap {
 }
 
 // Plain loops: Array.from over a typed array is several times slower.
-function decodeColumn(col: EncodedColumn): CellValue[] {
+export function decodeColumn(col: EncodedColumn): CellValue[] {
   if (col.enc === 'arr') return col.v;
   const src = col.enc === 'dict' ? col.idx : col.v;
   const out = new Array<CellValue>(src.length);
@@ -133,19 +134,28 @@ function decodeColumn(col: EncodedColumn): CellValue[] {
   } else if (col.enc === 'dict') {
     // Neither empty marker is a valid dictionary index.
     for (let i = 0; i < out.length; i++) out[i] = col.dict[src[i]] ?? null;
-  } else {
+  } else if (col.enc === 'ymd') {
     for (let i = 0; i < out.length; i++) {
+      if (src[i] < 0) {
+        out[i] = null;
+        continue;
+      }
       const s = String(src[i]);
-      out[i] = src[i] < 0 ? null : `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6)}`;
+      out[i] = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6)}`;
     }
+  } else {
+    throw new TypeError('Unknown column encoding');
   }
   return out;
 }
 
-function decodeSnap(snap: EncodedSnap): SheetSnapshot {
+export function decodeSnap(snap: EncodedSnap): SheetSnapshot {
   const { columns, rowIds, edited, fills, repaired } = snap;
   const keys = columns.map((c) => c.key);
   const data = snap.data.map(decodeColumn);
+  if (data.length !== keys.length || data.some((col) => col.length !== rowIds.length)) {
+    throw new TypeError('Stored columns do not match the sheet');
+  }
   const rows = new Array<SheetRow>(rowIds.length);
   for (let i = 0; i < rows.length; i++) {
     const c: SheetRow['c'] = {};
@@ -183,8 +193,9 @@ function encodeDiff(base: SheetSnapshot, current: SheetSnapshot): EncodedDiff | 
 
 /** Rebuilds `current`, sharing unchanged rows with `base` as the sheet model does. */
 function applyDiff(base: SheetSnapshot, diff: EncodedDiff | null): SheetSnapshot {
-  if (!diff) return base;
+  if (diff === null) return base;
   if (diff.kind === 'full') return decodeSnap(diff.current);
+  if (diff.kind !== 'cells') throw new TypeError('Unknown sheet difference');
   const { edits, sameRows, edited, fills, repaired } = diff;
   const rows = sameRows ? base.rows : base.rows.slice();
   for (const [i, key, value] of edits) {
@@ -194,15 +205,57 @@ function applyDiff(base: SheetSnapshot, diff: EncodedDiff | null): SheetSnapshot
   return { columns: base.columns, rows, edited, fills, repaired };
 }
 
-function encodeStation({ id, meta, sheet }: StoredStation): StoredStationV2 {
+export function encodeStation({ id, meta, sheet }: StoredStation): StoredStationV2 {
   const { baseline, current, ...rest } = sheet;
   return { id, meta, v: 2, base: encodeSnap(baseline), diff: encodeDiff(baseline, current), rest };
 }
 
-function decodeStation(rec: StoredStation | StoredStationV2): StoredStation {
-  if (!('v' in rec)) return rec;
+function isObject(x: unknown): x is object {
+  return typeof x === 'object' && x !== null;
+}
+
+function isSnapshot(x: unknown): x is SheetSnapshot {
+  if (!isObject(x)) return false;
+  const { columns, rows, edited, fills, repaired } = x as Partial<SheetSnapshot>;
+  return Array.isArray(columns) && Array.isArray(rows) && isObject(edited) && isObject(fills) && isObject(repaired);
+}
+
+function decodeV2(rec: StoredStationV2): StoredStation {
   const baseline = decodeSnap(rec.base);
   return { id: rec.id, meta: rec.meta, sheet: { baseline, current: applyDiff(baseline, rec.diff), ...rec.rest } };
+}
+
+/** Reads a v1 or v2 record; throws if it is malformed or from an unknown version. */
+export function decodeStation(rec: unknown): StoredStation {
+  if (!isObject(rec)) throw new TypeError('Stored station is not an object');
+  if ('v' in rec && rec.v !== 2) throw new TypeError('Unknown stored station version');
+  const station = 'v' in rec ? decodeV2(rec as StoredStationV2) : (rec as StoredStation);
+  const { id, meta, sheet } = station;
+  const ok =
+    typeof id === 'string' &&
+    isObject(meta) &&
+    isObject(sheet) &&
+    isSnapshot(sheet.baseline) &&
+    isSnapshot(sheet.current) &&
+    isObject(sheet.widths) &&
+    isObject(sheet.repairsByRow) &&
+    typeof sheet.nextRowId === 'number' &&
+    typeof sheet.nextColId === 'number';
+  if (!ok) throw new TypeError('Stored station is missing required fields');
+  return station;
+}
+
+/** Decodes every readable record; one bad record must not cost the others. */
+function decodeStations(records: unknown[]): StoredStation[] {
+  const list: StoredStation[] = [];
+  for (const rec of records) {
+    try {
+      list.push(decodeStation(rec));
+    } catch {
+      // Skip only this record.
+    }
+  }
+  return list;
 }
 
 // ---------------------------------------------------------------------------
@@ -213,23 +266,52 @@ let dbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve) => {
+  const opening = new Promise<IDBDatabase | null>((resolve) => {
+    // Lets the next operation open a new connection.
+    const forget = () => {
+      if (dbPromise === opening) dbPromise = null;
+    };
     try {
       if (typeof indexedDB === 'undefined') return resolve(null);
+      let settled = false;
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(KV)) db.createObjectStore(KV);
         if (!db.objectStoreNames.contains(STATIONS)) db.createObjectStore(STATIONS, { keyPath: 'id' });
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        // A blocked request still completes once the older tab closes, but by
+        // then nothing is waiting for its connection.
+        if (settled) {
+          db.close();
+          return;
+        }
+        settled = true;
+        // Do not block an upgrade or delete started by another tab.
+        db.onversionchange = () => {
+          db.close();
+          forget();
+        };
+        db.onclose = forget;
+        resolve(db);
+      };
+      req.onerror = () => {
+        settled = true;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        settled = true;
+        forget();
+        resolve(null);
+      };
     } catch {
       resolve(null);
     }
   });
-  return dbPromise;
+  dbPromise = opening;
+  return opening;
 }
 
 function run<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | null> {
@@ -274,9 +356,9 @@ export async function loadSession(): Promise<StoredSession> {
   const [settings, order, stations] = await Promise.all([
     run<Settings>(KV, 'readonly', (s) => s.get('settings')),
     run<string[]>(KV, 'readonly', (s) => s.get('order')),
-    run<(StoredStation | StoredStationV2)[]>(STATIONS, 'readonly', (s) => s.getAll()),
+    run<unknown[]>(STATIONS, 'readonly', (s) => s.getAll()),
   ]);
-  const list = (stations ?? []).map(decodeStation);
+  const list = decodeStations(stations ?? []);
   if (order) {
     const rank = new Map(order.map((id, i) => [id, i]));
     list.sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
