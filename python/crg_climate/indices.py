@@ -251,6 +251,7 @@ def compute_annual_index(
     window_days: int = 5,
     date_column: str = "DATE",
     value_column: Optional[str] = None,
+    calendar: Optional[DailyCalendar] = None,
 ) -> Dict[str, Any]:
     """Compute one annual index from daily rows (see module docstring).
 
@@ -277,6 +278,8 @@ def compute_annual_index(
         Minimum fraction of valid days for a year to be used.
     window_days:
         Window length for ``storm5`` (default 5).
+    calendar:
+        A :class:`DailyCalendar` already built from ``rows``, to avoid rebuilding it.
 
     Returns
     -------
@@ -296,7 +299,9 @@ def compute_annual_index(
     src_t, disp_t = _temp_unit(src_sys), _temp_unit(disp_sys)
     src_p, disp_p = _precip_unit(src_sys), _precip_unit(disp_sys)
 
-    cal = DailyCalendar(rows, date_column=date_column, variables=[variable])
+    cal = calendar
+    if cal is None or variable not in cal.values:
+        cal = DailyCalendar(rows, date_column=date_column, variables=[variable])
     arr = cal.values[variable]
     y0 = cal.first.year if year_start is None else int(year_start)
     y1 = cal.last.year if year_end is None else int(year_end)
@@ -436,6 +441,7 @@ def compute_annual_variable(
     display_units: str = "imperial",
     min_valid_fraction: float = 0.80,
     date_column: str = "DATE",
+    calendar: Optional[DailyCalendar] = None,
 ) -> Dict[str, Any]:
     """Annual mean (``TMIN``/``TMAX``) or annual total (``PRCP``) of a daily variable.
 
@@ -452,7 +458,9 @@ def compute_annual_variable(
     aggregate = ANNUAL_VARIABLES[variable]
     src_sys, disp_sys = _system(source_units), _system(display_units)
 
-    cal = DailyCalendar(rows, date_column=date_column, variables=[variable])
+    cal = calendar
+    if cal is None or variable not in cal.values:
+        cal = DailyCalendar(rows, date_column=date_column, variables=[variable])
     arr = cal.values[variable]
     y0 = cal.first.year if year_start is None else int(year_start)
     y1 = cal.last.year if year_end is None else int(year_end)

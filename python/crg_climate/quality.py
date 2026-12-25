@@ -62,6 +62,7 @@ def compute_coverage(
     year_end: Optional[int] = None,
     date_column: str = "DATE",
     min_valid_fraction: float = DEFAULT_MIN_VALID_FRACTION,
+    calendar: Optional[DailyCalendar] = None,
 ) -> Dict[str, Any]:
     """Per-variable completeness of a daily dataset.
 
@@ -81,7 +82,7 @@ def compute_coverage(
     the record inside the selected range, so a record that starts mid-year is
     not penalised for days before it existed.
     """
-    cal = DailyCalendar(rows, date_column=date_column)
+    cal = calendar if calendar is not None else DailyCalendar(rows, date_column=date_column)
     rec_y0, rec_y1 = cal.first.year, cal.last.year
     y0 = rec_y0 if year_start is None else int(year_start)
     y1 = rec_y1 if year_end is None else int(year_end)

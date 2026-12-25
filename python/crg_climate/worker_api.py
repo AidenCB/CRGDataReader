@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
-from ._util import jsonable
+from ._util import DailyCalendar, jsonable
 from .indices import ANNUAL_VARIABLES, compute_annual_index, compute_annual_variable
 from .noaa import parse_delimited_text
 from .quality import compute_coverage, homogeneity_check
@@ -46,6 +46,10 @@ _STATIONS: Dict[str, Dict[str, Any]] = {}
 # Annual variable series (for homogeneity), keyed by station id + options.
 # Entries for a station are dropped whenever that station is (re)cached.
 _ANNUAL_CACHE: Dict[tuple, Dict[str, Any]] = {}
+
+# Daily values on a contiguous calendar, keyed by station id. Building one walks
+# every row, so all analyses of a station share it until the station is (re)cached.
+_CALENDARS: Dict[str, DailyCalendar] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -101,8 +105,22 @@ def _endpoint(fn: Callable[[Dict[str, Any]], Any]) -> Callable[[Any], str]:
 def _cache_station(st: Dict[str, Any]) -> None:
     sid = st["id"]
     _STATIONS[sid] = st
+    _CALENDARS.pop(sid, None)
     for k in [k for k in _ANNUAL_CACHE if k[0] == sid]:
         del _ANNUAL_CACHE[k]
+
+
+def _calendar(st: Dict[str, Any]) -> Optional[DailyCalendar]:
+    """The shared calendar of a cached daily station, or ``None`` if it cannot have one."""
+    sid = st.get("id")
+    if sid is None or _STATIONS.get(sid) is not st or st.get("kind") == "annual_series":
+        return None
+    if sid not in _CALENDARS:
+        try:
+            _CALENDARS[sid] = DailyCalendar(st["rows"], date_column=st.get("dateColumn") or "DATE")
+        except ValueError:
+            return None  # the analysis itself reports the problem
+    return _CALENDARS[sid]
 
 
 def _station(p: Dict[str, Any], key: str = "station", id_key: str = "station_id") -> Dict[str, Any]:
@@ -147,6 +165,7 @@ def _index_for(st: Dict[str, Any], p: Dict[str, Any], index_type: Optional[str] 
         st["rows"], st["columns"], it,
         source_units=st.get("sourceUnits") or "imperial",
         date_column=st.get("dateColumn") or "DATE",
+        calendar=_calendar(st),
         **kwargs,
     )
 
@@ -181,6 +200,7 @@ def _annual_variable(st: Dict[str, Any], variable: str, p: Dict[str, Any]) -> Di
         display_units=p.get("display_units") or "imperial",
         min_valid_fraction=mvf,
         date_column=st.get("dateColumn") or "DATE",
+        calendar=_calendar(st),
     )
     if st.get("id") is not None:
         _ANNUAL_CACHE[key] = res
@@ -313,6 +333,7 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
             st["rows"], st["columns"], p.get("year_start"), p.get("year_end"),
             date_column=st.get("dateColumn") or "DATE",
             min_valid_fraction=p.get("min_valid_fraction", 0.8),
+            calendar=_calendar(st),
         )
     h = p.get("homogeneity")
     variable = str(p.get("variable") or "").upper()
@@ -523,9 +544,11 @@ def api_clear_cache(p: Dict[str, Any]) -> Dict[str, Any]:
     if ids:
         for sid in ids:
             _STATIONS.pop(sid, None)
+            _CALENDARS.pop(sid, None)
             for k in [k for k in _ANNUAL_CACHE if k[0] == sid]:
                 del _ANNUAL_CACHE[k]
     else:
         _STATIONS.clear()
         _ANNUAL_CACHE.clear()
+        _CALENDARS.clear()
     return {"cached": sorted(_STATIONS)}
