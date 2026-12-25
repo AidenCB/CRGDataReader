@@ -122,13 +122,21 @@ export function isNumericType(t: ColType): boolean {
   return t === 'decimal' || t === 'integer';
 }
 
+const TEXT_COLLATOR = new Intl.Collator('en', { numeric: true });
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 /** Typed comparison for sorting; empty values always sort last. */
 export function compareCells(type: ColType, a: CellValue, b: CellValue): number {
-  const ea = a === null || a === '';
-  const eb = b === null || b === '';
+  if (a === b) return 0;
+  const ea = a == null || a === '';
+  const eb = b == null || b === '';
   if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
   if (isNumericType(type)) return Number(a) - Number(b);
-  return String(a).localeCompare(String(b), 'en', { numeric: true });
+  // Fixed-width ISO dates sort chronologically in string order.
+  if (type === 'date' && typeof a === 'string' && typeof b === 'string' && ISO_DATE.test(a) && ISO_DATE.test(b)) {
+    return a < b ? -1 : 1;
+  }
+  return TEXT_COLLATOR.compare(String(a), String(b));
 }
 
 // ---------------------------------------------------------------------------
