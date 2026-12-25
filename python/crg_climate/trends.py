@@ -308,7 +308,8 @@ def analyze_trends(
 
 def _clean_stats(obj: Any) -> Any:
     if isinstance(obj, dict):
-        return {k: _clean_stats(v) for k, v in obj.items()}
+        # A tiny p-value is still not zero, so p-values are never rounded.
+        return {k: clean_float(v, None) if k.startswith("p_value") else _clean_stats(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_clean_stats(v) for v in obj]
     if isinstance(obj, (float, np.floating)):

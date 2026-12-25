@@ -18,8 +18,8 @@ export function toTsv(rows: string[][]): string {
   return rows.map((r) => r.map(tsvEscape).join('\t')).join('\n');
 }
 
-/** Parse delimited text with RFC-4180 quoting. */
-function parseDelimited(text: string, delim: string): string[][] {
+/** Parse tab-separated text with RFC-4180 quoting. */
+function parseTsv(text: string): string[][] {
   const out: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -35,7 +35,7 @@ function parseDelimited(text: string, delim: string): string[][] {
       } else cell += ch;
     } else if (ch === '"' && cell === '') {
       quoted = true;
-    } else if (ch === delim) {
+    } else if (ch === '\t') {
       row.push(cell);
       cell = '';
     } else if (ch === '\n' || ch === '\r') {
@@ -53,10 +53,12 @@ function parseDelimited(text: string, delim: string): string[][] {
   return out;
 }
 
-/** Parse clipboard text: TSV (spreadsheets) or, failing that, CSV. */
+/**
+ * Parse clipboard text. Spreadsheets separate cells with tabs, so a comma is
+ * always part of a cell ("Newark, NJ" or "1,234").
+ */
 export function parseClipboard(text: string): string[][] {
   const trimmed = text.replace(/(\r?\n)+$/, '');
   if (trimmed === '') return [['']];
-  const delim = trimmed.includes('\t') || !trimmed.includes(',') ? '\t' : ',';
-  return parseDelimited(trimmed, delim);
+  return parseTsv(trimmed);
 }

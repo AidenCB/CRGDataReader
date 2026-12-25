@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { CyclesTab } from './components/CyclesTab';
+import { useEngineStatus } from './components/EngineNotice';
 import { ImportScreen } from './components/ImportScreen';
 import { QualityTab } from './components/QualityTab';
 import { SpreadsheetTab } from './components/SpreadsheetTab';
@@ -9,13 +10,36 @@ import { QualityContext, useQualityAll } from './state/quality';
 import type { SheetDoc, SheetSnapshot } from './state/sheet';
 import { syncStation } from './state/stations';
 import { deleteStation, loadSession, saveSettings, saveStation } from './state/storage';
-import { INITIAL_STATE, reducer, StoreProvider, useScope, useStore, type AppState, type StationMeta } from './state/store';
+import { INITIAL_STATE, nextRevision, reducer, StoreProvider, useScope, useStore, type Action, type AppState, type StationMeta } from './state/store';
 import { climate } from './worker/climateClient';
 
 const SYNC_DEBOUNCE_MS = 600;
 const SAVE_DEBOUNCE_MS = 1200;
 
-function Workspace() {
+interface FailedSync {
+  id: string;
+  message: string;
+}
+
+function SyncNotice({ failed, onRetry }: { failed: FailedSync[]; onRetry: () => void }) {
+  const { state } = useStore();
+  const engine = useEngineStatus();
+  // A failed engine shows its own Retry, which also sends every station again.
+  if (!failed.length || engine.phase === 'error') return null;
+  const names = failed.map((f) => state.stations.find((s) => s.id === f.id)?.name ?? f.id).join(', ');
+  return (
+    <div className="inline-error" role="alert">
+      <span>
+        The latest data for {names} did not reach the analysis tools, so results may be out of date: {failed[0].message}
+      </span>
+      <button type="button" className="link-btn" onClick={onRetry}>
+        Try again
+      </button>
+    </div>
+  );
+}
+
+function Workspace({ failedSyncs, onRetrySync }: { failedSyncs: FailedSync[]; onRetrySync: () => void }) {
   const { state } = useStore();
   const scope = useScope();
   const tab = state.settings.tab;
@@ -25,6 +49,7 @@ function Workspace() {
     <QualityContext.Provider value={quality}>
       <WorkspaceHeader shiftedStations={quality.shifted} />
       <main className="ws-canvas" id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        <SyncNotice failed={failedSyncs} onRetry={onRetrySync} />
         {tab === 'quality' && <QualityTab />}
         {tab === 'sheet' && <SpreadsheetTab />}
         {tab === 'trends' && <TrendsTab />}
@@ -37,30 +62,49 @@ function Workspace() {
 /**
  * Pushes spreadsheet edits to the engine (debounced) and bumps the station
  * revision once the engine holds the new table, so every analysis keyed on
- * that revision recomputes.
+ * that revision recomputes. Failures are reported until a later attempt works.
  */
-export function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; id: string; dateRange: StationMeta['dateRange'] }) => void) {
+export function useEngineSync(state: AppState, dispatch: (a: Action) => void) {
   const sent = useRef(new Map<string, SheetSnapshot>());
   /** Stations with an edit the engine has not confirmed; a restart must send these again. */
   const unconfirmed = useRef(new Set<string>());
+  const attempts = useRef(new Map<string, number>()); // station -> its latest attempt
+  const nextAttempt = useRef(1);
+  const [failed, setFailed] = useState<FailedSync[]>([]);
   const timers = useRef(new Map<string, number>());
   const latest = useRef(state);
   latest.current = state;
 
-  const sendEdit = (st: StationMeta, doc: SheetDoc) => {
-    const snap = doc.current;
-    sent.current.set(st.id, snap);
-    unconfirmed.current.add(st.id);
+  const report = (id: string, message: string | null) =>
+    setFailed((list) => {
+      if (message === null && !list.some((f) => f.id === id)) return list;
+      const others = list.filter((f) => f.id !== id);
+      return message === null ? others : [...others, { id, message }];
+    });
+
+  /** `restoring`: this revision's analyses already belong to this table, so none needs to recompute. */
+  const send = (st: StationMeta, doc: SheetDoc, restoring = false) => {
+    const { id } = st;
+    const attempt = nextAttempt.current++;
+    attempts.current.set(id, attempt);
+    sent.current.set(id, doc.current);
+    if (!restoring) unconfirmed.current.add(id);
+    // Ignore the outcome once there is a newer attempt or the station was removed.
+    const isLatest = () => attempts.current.get(id) === attempt;
     syncStation(st, doc).then(
       (res) => {
-        if (sent.current.get(st.id) === snap) unconfirmed.current.delete(st.id);
-        dispatch({ type: 'synced', id: st.id, dateRange: res.dateRange });
+        if (!isLatest()) return;
+        unconfirmed.current.delete(id);
+        report(id, null);
+        if (!restoring) dispatch({ type: 'synced', id, dateRange: res.dateRange, revision: nextRevision() });
       },
-      () => undefined,
+      (err: unknown) => {
+        if (isLatest()) report(id, err instanceof Error ? err.message : String(err));
+      },
     );
   };
 
-  const flush = (id: string) => {
+  const flush = (id: string, force = false) => {
     const t = timers.current.get(id);
     if (t !== undefined) window.clearTimeout(t);
     timers.current.delete(id);
@@ -68,8 +112,8 @@ export function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; i
     const doc = latest.current.sheets[id];
     if (!st || !doc) return;
     const prev = sent.current.get(id);
-    if (prev && prev.rows === doc.current.rows && prev.columns === doc.current.columns) return;
-    sendEdit(st, doc);
+    if (!force && prev && prev.rows === doc.current.rows && prev.columns === doc.current.columns) return;
+    send(st, doc);
   };
 
   useEffect(() => {
@@ -91,6 +135,8 @@ export function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; i
       if (state.sheets[id]) continue;
       sent.current.delete(id);
       unconfirmed.current.delete(id);
+      attempts.current.delete(id);
+      report(id, null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.sheets, state.stations]);
@@ -112,18 +158,13 @@ export function useEngineSync(state: AppState, dispatch: (a: { type: 'synced'; i
         if (!doc) continue;
         const prev = sent.current.get(st.id);
         const synced = prev && prev.rows === doc.current.rows && prev.columns === doc.current.columns;
-        if (synced && !unconfirmed.current.has(st.id)) void syncStation(st, doc).catch(() => undefined);
-        else sendEdit(st, doc);
+        send(st, doc, synced && !unconfirmed.current.has(st.id));
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return {
-    markSent(id: string, snap: SheetSnapshot) {
-      sent.current.set(id, snap);
-    },
-  };
+  return { send, failed, retry: () => failed.forEach((f) => flush(f.id, true)) };
 }
 
 function useAutosave(state: AppState, ready: boolean) {
@@ -183,18 +224,15 @@ export default function App() {
     loadSession()
       .then((session) => {
         if (session.stations.length) {
-          const stations = session.stations.map((r) => ({ ...r.meta, revision: 0 }));
+          const stations = session.stations.map((r) => ({ ...r.meta, revision: nextRevision() }));
           const sheets: Record<string, SheetDoc> = {};
           for (const r of session.stations) {
             sheets[r.id] = { ...r.sheet, past: [], future: [] };
-            sync.markSent(r.id, r.sheet.current);
             saved.current.set(r.id, { meta: stations.find((s) => s.id === r.id)!, current: r.sheet.current, widths: r.sheet.widths });
           }
           dispatch({ type: 'restore', stations, sheets, settings: { ...(session.settings ?? INITIAL_STATE.settings), tab: session.settings?.tab ?? 'quality' } });
           // Re-create every station in the engine; these run before any analysis request.
-          stations.forEach((st) => {
-            void syncStation(st, sheets[st.id]).catch(() => undefined);
-          });
+          stations.forEach((st) => sync.send(st, sheets[st.id], true));
         } else if (session.settings) {
           dispatch({ type: 'settings', patch: { ...session.settings, selected: '', lastSingle: null } });
         }
@@ -208,7 +246,7 @@ export default function App() {
 
   return (
     <StoreProvider state={state} dispatch={dispatch}>
-      <div className="app">{state.screen === 'import' || !state.stations.length ? <ImportScreen /> : <Workspace />}</div>
+      <div className="app">{state.screen === 'import' || !state.stations.length ? <ImportScreen /> : <Workspace failedSyncs={sync.failed} onRetrySync={sync.retry} />}</div>
     </StoreProvider>
   );
 }

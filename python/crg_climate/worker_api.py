@@ -32,6 +32,7 @@ from .wavelet import compute_morlet_cwt
 
 __all__ = [
     "api_parse_file",
+    "api_commit_preview",
     "api_quality",
     "api_index_and_trends",
     "api_cycles",
@@ -42,6 +43,10 @@ __all__ = [
 ]
 
 _STATIONS: Dict[str, Dict[str, Any]] = {}
+
+# Stations of the latest preview parse. They stay apart from ``_STATIONS`` until
+# committed, because a previewed file can have the id of a loaded station.
+_PREVIEW: List[Dict[str, Any]] = []
 
 # Annual variable series (for homogeneity), keyed by station id + options.
 # Entries for a station are dropped whenever that station is (re)cached.
@@ -295,7 +300,11 @@ def _variable_homogeneity(st: Dict[str, Any], variable: Optional[str], p: Dict[s
 @_endpoint
 def api_parse_file(p: Dict[str, Any]) -> Dict[str, Any]:
     """Parse a file. Payload: ``{text, filename, format_mode?, delimiter?,
-    date_order?, column_mapping?, repair_shifted_rows?, include_rows?}``."""
+    date_order?, column_mapping?, repair_shifted_rows?, include_rows?, preview?}``.
+
+    With ``preview: true`` the stations are not cached for analysis until
+    :func:`api_commit_preview`."""
+    _PREVIEW.clear()
     result = parse_delimited_text(
         p.get("text", ""),
         p.get("filename", "upload.csv"),
@@ -305,11 +314,30 @@ def api_parse_file(p: Dict[str, Any]) -> Dict[str, Any]:
         column_mapping=p.get("column_mapping"),
         repair_shifted_rows=p.get("repair_shifted_rows", True),
     )
-    for st in result["stations"]:
-        _cache_station(st)
+    if p.get("preview"):
+        _PREVIEW.extend(result["stations"])
+    else:
+        for st in result["stations"]:
+            _cache_station(st)
     if p.get("include_rows", True) is False:
         result = dict(result, stations=[{k: v for k, v in st.items() if k != "rows"} for st in result["stations"]])
     return result
+
+
+@_endpoint
+def api_commit_preview(p: Dict[str, Any]) -> Dict[str, Any]:
+    """Cache the stations of the latest preview parse, as a normal parse would.
+
+    With ``discard: true`` they are forgotten instead."""
+    stations = list(_PREVIEW)
+    _PREVIEW.clear()
+    if p.get("discard"):
+        return {"station_ids": []}
+    if not stations:
+        raise ValueError("There is no preview to add; open the file again.")
+    for st in stations:
+        _cache_station(st)
+    return {"station_ids": [st["id"] for st in stations]}
 
 
 @_endpoint
@@ -549,6 +577,7 @@ def api_clear_cache(p: Dict[str, Any]) -> Dict[str, Any]:
                 del _ANNUAL_CACHE[k]
     else:
         _STATIONS.clear()
+        _PREVIEW.clear()
         _ANNUAL_CACHE.clear()
         _CALENDARS.clear()
     return {"cached": sorted(_STATIONS)}

@@ -16,7 +16,8 @@ function YearInput({ value, label, onCommit }: { value: number; label: string; o
   const commit = () => {
     const n = parseInt(draft, 10);
     if (Number.isFinite(n) && n !== value) onCommit(n);
-    else setDraft(String(value));
+    // The year in use may be clamped back to `value`; if it changes, the effect above shows it.
+    setDraft(String(value));
   };
   return (
     <input

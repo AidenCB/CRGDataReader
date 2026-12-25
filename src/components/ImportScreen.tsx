@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { tryFastXlsxToCsv } from '../lib/xlsxFast';
 import { generateSampleFiles } from '../state/sampleData';
-import { adoptParsed, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
+import { adoptParsed, commitPreview, discardPreview, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
 import { useStore } from '../state/store';
 import type { ParseResult, PyStation } from '../types';
 import { climate } from '../worker/climateClient';
 import { EngineNotice } from './EngineNotice';
 import { PencilIcon } from './Icons';
+import { NoteList } from './NoteList';
 import { preloadPlotly } from './PlotlyChart';
 
 type FormatChoice = 'auto' | 'annual_series' | 'generic';
@@ -23,10 +24,17 @@ interface Pending {
   valueCol: string;
   unit: string;
   preview: PyStation | null;
+  warnings: string[];
   error: string | null;
 }
 
-/** The preview parse the engine ran last, so its cached station is exactly `result`. */
+/** What an import changed or left out, for one file or station. */
+interface ImportNote {
+  title: string;
+  notes: string[];
+}
+
+/** The preview parse the engine ran last, so the preview it holds is exactly `result`. */
 interface EngineParse {
   source: SourceText;
   key: string;
@@ -90,7 +98,7 @@ export function ImportScreen() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
-  const [statusLines, setStatusLines] = useState<string[]>([]);
+  const [importNotes, setImportNotes] = useState<ImportNote[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const [format, setFormat] = useState<FormatChoice>('auto');
   const [delimiter, setDelimiter] = useState('auto');
@@ -134,13 +142,20 @@ export function ImportScreen() {
   );
 
   const adopt = useCallback(
-    async (parsed: ParsedFile[], overrides?: { primaryColumn?: string | null; valueUnit?: string | null }) => {
-      const res = await adoptParsed(parsed, stationsRef.current, (id) => sheetsRef.current[id], overrides);
-      if (res.stations.length) dispatch({ type: 'addStations', stations: res.stations, sheets: res.sheets });
-      const lines = parsed
-        .filter((p) => p.result.stations.length > 1)
-        .map((p) => `${p.filename} split into ${p.result.stations.length} stations.`);
-      setStatusLines(lines);
+    async (parsed: ParsedFile[], overrides?: { primaryColumn?: string | null; valueUnit?: string | null }): Promise<string[]> => {
+      try {
+        const res = await adoptParsed(parsed, stationsRef.current, (id) => sheetsRef.current[id], overrides);
+        if (res.stations.length) dispatch({ type: 'addStations', stations: res.stations, sheets: res.sheets });
+        setImportNotes(
+          [
+            ...parsed.map((p) => ({ title: p.filename, notes: p.result.warnings })),
+            ...res.stations.map((s) => ({ title: s.name, notes: s.warnings })),
+          ].filter((n) => n.notes.length > 0),
+        );
+        return [];
+      } catch (e) {
+        return [`${parsed.map((p) => p.filename).join(', ')}: ${e instanceof Error ? e.message : String(e)}`];
+      }
     },
     [dispatch],
   );
@@ -153,7 +168,9 @@ export function ImportScreen() {
     for (const s of sources) {
       try {
         const reuse = s === sources[0] && reusable?.source === s && reusable.key === JSON.stringify(opts);
-        parsed.push({ filename: s.name, result: await (reuse ? reusable.result : parseText(s.text, s.name, opts)) });
+        const result = await (reuse ? reusable.result : parseText(s.text, s.name, opts));
+        if (reuse) await commitPreview();
+        parsed.push({ filename: s.name, result });
       } catch (e) {
         errs.push(`${s.name}: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -165,19 +182,18 @@ export function ImportScreen() {
     async (files: File[]) => {
       if (!files.length) return;
       setErrors([]);
-      setStatusLines([]);
+      setImportNotes([]);
       setWorking(files.length === 1 ? `Reading ${files[0].name}…` : `Reading ${files.length} files…`);
       try {
         const { sources, errors: readErrs } = await readSources(files);
         if (format !== 'auto' && sources.length) {
           // Non-NOAA formats: show the column mapping + preview before adding.
-          setPending({ sources, sourceColumns: [], dateCol: '', valueCol: '', unit: '', preview: null, error: null });
+          setPending({ sources, sourceColumns: [], dateCol: '', valueCol: '', unit: '', preview: null, warnings: [], error: null });
           setErrors(readErrs);
           return;
         }
         const { parsed, errs } = await parseAll(sources, baseOptions('auto'));
-        await adopt(parsed);
-        setErrors([...readErrs, ...errs]);
+        setErrors([...readErrs, ...errs, ...(await adopt(parsed))]);
       } finally {
         setWorking(null);
       }
@@ -189,7 +205,7 @@ export function ImportScreen() {
     const key = JSON.stringify(opts);
     const last = engineParse.current;
     if (last?.source === source && last.key === key) return last.result;
-    const entry: EngineParse = { source, key, result: parseText(source.text, source.name, opts) };
+    const entry: EngineParse = { source, key, result: parseText(source.text, source.name, opts, true) };
     engineParse.current = entry;
     entry.result.catch(() => {
       if (engineParse.current === entry) engineParse.current = null;
@@ -230,7 +246,7 @@ export function ImportScreen() {
           const numeric = st ? st.columns.filter((c) => c.kind !== 'date' && c.kind !== 'year' && c.numeric !== false && c.kind !== 'text') : [];
           const valueCol = numeric.some((c) => c.name === p.valueCol) ? p.valueCol : st?.primaryColumn ?? numeric[0]?.name ?? '';
           const dateCol = p.dateCol || (format === 'generic' ? sourceColumns.find((n) => n === dateName) ?? '' : '');
-          return { ...p, sourceColumns: sourceColumns.length ? sourceColumns : p.sourceColumns, preview: st, valueCol, dateCol, error: null };
+          return { ...p, sourceColumns: sourceColumns.length ? sourceColumns : p.sourceColumns, preview: st, warnings: [...res.warnings, ...(st?.warnings ?? [])], valueCol, dateCol, error: null };
         });
       } catch (e) {
         if (alive) setPending((p) => (p ? { ...p, preview: null, error: e instanceof Error ? e.message : String(e) } : p));
@@ -243,6 +259,7 @@ export function ImportScreen() {
 
   const closePending = () => {
     setPending(null);
+    if (engineParse.current) discardPreview();
     engineParse.current = null;
     sourceColumnsFor.current = null;
   };
@@ -252,8 +269,8 @@ export function ImportScreen() {
     setWorking('Adding stations…');
     try {
       const { parsed, errs } = await parseAll(pending.sources, withDateColumn(baseOptions(), pending.dateCol));
-      await adopt(parsed, { primaryColumn: pending.valueCol || null, valueUnit: pending.unit.trim() || null });
-      setErrors(errs);
+      const adoptErrs = await adopt(parsed, { primaryColumn: pending.valueCol || null, valueUnit: pending.unit.trim() || null });
+      setErrors([...errs, ...adoptErrs]);
       closePending();
     } finally {
       setWorking(null);
@@ -269,8 +286,7 @@ export function ImportScreen() {
         files.map((f) => ({ name: f.fileName, text: f.text })),
         { format_mode: 'auto', delimiter: 'auto', date_order: 'mdy' },
       );
-      await adopt(parsed);
-      setErrors(errs);
+      setErrors([...errs, ...(await adopt(parsed))]);
     } finally {
       setWorking(null);
     }
@@ -302,7 +318,6 @@ export function ImportScreen() {
   };
   const remove = (id: string) => {
     dispatch({ type: 'removeStation', id });
-    engineParse.current = null;
     void climate.call('api_clear_cache', { station_ids: [id] }, `clear:${id}`).promise.catch(() => undefined);
   };
 
@@ -355,16 +370,11 @@ export function ImportScreen() {
         </div>
       </div>
 
-      {(working || statusLines.length > 0) && (
+      {working && (
         <div className="import-status" role="status" aria-live="polite">
-          {working && (
-            <p>
-              {working} <EngineNotice busyText="" />
-            </p>
-          )}
-          {statusLines.map((l) => (
-            <p key={l}>{l}</p>
-          ))}
+          <p>
+            {working} <EngineNotice busyText="" />
+          </p>
         </div>
       )}
       {!working && (
@@ -383,6 +393,22 @@ export function ImportScreen() {
           </span>
         </div>
       ))}
+
+      {importNotes.length > 0 && (
+        <div className="info-note import-notes" role="status">
+          <div>
+            {importNotes.map((n, i) => (
+              <div key={i}>
+                <strong>{n.title}</strong>
+                <NoteList notes={n.notes} limit={5} />
+              </div>
+            ))}
+          </div>
+          <button type="button" className="link-btn" onClick={() => setImportNotes([])}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <section className="station-panel" aria-label="Loaded stations">
         <div className="station-panel-head">
@@ -546,6 +572,7 @@ export function ImportScreen() {
                       Reading preview…
                     </p>
                   )}
+                  {!pending.error && pending.warnings.length > 0 && <NoteList notes={pending.warnings} limit={5} />}
                   <div className="mapping-actions">
                     <span className="sec-note">
                       {pending.sources.length === 1 ? pending.sources[0].name : `${pending.sources.length} files`}

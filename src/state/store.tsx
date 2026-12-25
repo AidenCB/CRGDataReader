@@ -16,9 +16,19 @@ export interface StationMeta {
   repairs: Repair[];
   warnings: string[];
   dateRange: DateRange | null;
-  /** Bumped whenever the engine's copy of this station changes. */
+  /** Replaced by `nextRevision()` whenever the engine's copy of this station changes. */
   revision: number;
   valueUnit: string | null;
+}
+
+let lastRevision = 0;
+
+/**
+ * A revision never used before on this page. Analyses are cached by station id
+ * and revision, and a removed station's id can come back with another file.
+ */
+export function nextRevision(): number {
+  return ++lastRevision;
 }
 
 export interface PrecipThreshold {
@@ -84,7 +94,7 @@ export type Action =
   | { type: 'sheetUndo'; id: string }
   | { type: 'sheetRedo'; id: string }
   | { type: 'sheetReset'; id: string }
-  | { type: 'synced'; id: string; dateRange: DateRange | null };
+  | { type: 'synced'; id: string; dateRange: DateRange | null; revision: number };
 
 function withSheet(state: AppState, id: string, fn: (doc: SheetDoc) => SheetDoc): AppState {
   const doc = state.sheets[id];
@@ -184,7 +194,7 @@ export function reducer(state: AppState, a: Action): AppState {
       return {
         ...state,
         stations: state.stations.map((s) =>
-          s.id === a.id ? { ...s, revision: s.revision + 1, dateRange: a.dateRange ?? s.dateRange } : s,
+          s.id === a.id ? { ...s, revision: a.revision, dateRange: a.dateRange ?? s.dateRange } : s,
         ),
       };
   }

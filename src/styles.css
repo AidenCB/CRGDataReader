@@ -455,6 +455,8 @@ details.plain-details[open] > summary::before { content: "▾"; }
   justify-content: space-between;
 }
 .info-note { border-left: 3px solid var(--border); padding: 8px 12px; font-size: 12.5px; color: var(--ink); background: #FBF8F8; margin: 0 0 14px; }
+.import-notes { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.note-list { margin: 2px 0 8px; padding-left: 18px; font-size: 12px; color: var(--muted); }
 
 /* ---------- Coverage ---------- */
 .cov-grid { display: flex; flex-direction: column; gap: 7px; margin-bottom: 6px; }

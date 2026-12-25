@@ -6,7 +6,7 @@
 // in the cache but never shown, and superseded requests that have not
 // started yet are cancelled in the worker.
 
-import { useEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useReducer, useRef, useSyncExternalStore } from 'react';
 import { CancelledError, climate } from '../worker/climateClient';
 import type { Priority } from '../worker/protocol';
 
@@ -24,6 +24,7 @@ export interface AnalysisState<T> {
   stale: boolean;
   loading: boolean;
   error: string | null;
+  retry: () => void;
 }
 
 const CACHE_LIMIT = 80;
@@ -134,32 +135,25 @@ export function useAnalyses<T>(requests: (AnalysisRequest | null)[]): AnalysisSt
   );
 
   return requests.map((req, slot) => {
-    if (!req) return { data: null, stale: false, loading: false, error: null };
+    if (!req) return { data: null, stale: false, loading: false, error: null, retry: () => undefined };
+    const retry = () => {
+      errors.delete(req.scope);
+      cache.delete(req.scope);
+      bumpGeneration();
+    };
     const hit = cache.get(req.scope) as T | undefined;
     if (hit !== undefined) {
       lastGood.current.set(slot, hit);
-      return { data: hit, stale: false, loading: false, error: null };
+      return { data: hit, stale: false, loading: false, error: null, retry };
     }
     const err = errors.get(req.scope) ?? null;
     const prev = lastGood.current.get(slot) ?? null;
-    return { data: err ? null : prev, stale: !err && prev !== null, loading: !err, error: err };
+    return { data: err ? null : prev, stale: !err && prev !== null, loading: !err, error: err, retry };
   });
 }
 
-export function useAnalysis<T>(request: AnalysisRequest | null): AnalysisState<T> & { retry: () => void } {
-  const [state] = useAnalyses<T>([request]);
-  const scope = request?.scope;
-  const retry = useMemo(
-    () => () => {
-      if (scope) {
-        errors.delete(scope);
-        cache.delete(scope);
-        bumpGeneration();
-      }
-    },
-    [scope],
-  );
-  return { ...state, retry };
+export function useAnalysis<T>(request: AnalysisRequest | null): AnalysisState<T> {
+  return useAnalyses<T>([request])[0];
 }
 
 /** Forget every recorded error (e.g. after the engine restarts). */

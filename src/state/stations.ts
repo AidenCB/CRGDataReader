@@ -2,8 +2,8 @@
 
 import type { ParseResult, PyStation, SyncResult } from '../types';
 import { climate } from '../worker/climateClient';
-import { sheetFromStation, toEngineTable, type SheetDoc } from './sheet';
-import type { StationMeta } from './store';
+import { sheetFromStation, toEngineTable, valueColumnName, type SheetDoc } from './sheet';
+import { nextRevision, type StationMeta } from './store';
 
 export function metaFromPy(st: PyStation, id: string, filename: string): StationMeta {
   return {
@@ -18,7 +18,7 @@ export function metaFromPy(st: PyStation, id: string, filename: string): Station
     repairs: st.repairs ?? [],
     warnings: st.warnings ?? [],
     dateRange: st.dateRange,
-    revision: 0,
+    revision: nextRevision(),
     valueUnit: null,
   };
 }
@@ -38,7 +38,7 @@ export function syncStation(meta: StationMeta, doc: SheetDoc): Promise<SyncResul
       name: meta.name,
       kind: meta.kind,
       sourceUnits: meta.sourceUnits,
-      primaryColumn: meta.primaryColumn,
+      primaryColumn: valueColumnName(doc, meta.primaryColumn),
       repairs: meta.repairs,
       columns,
       rows,
@@ -59,12 +59,22 @@ export interface ParsedFile {
   result: ParseResult;
 }
 
-export function parseText(text: string, filename: string, opts: ImportOptions): Promise<ParseResult> {
+/** `preview` keeps the parsed stations away from the analyses until `commitPreview`. */
+export function parseText(text: string, filename: string, opts: ImportOptions, preview = false): Promise<ParseResult> {
   return climate.call<ParseResult>(
     'api_parse_file',
-    { text, filename, ...opts },
+    { text, filename, ...opts, preview },
     `parse:${filename}:${Date.now()}`,
   ).promise;
+}
+
+/** Make the latest preview's stations available to the analyses. */
+export function commitPreview(): Promise<unknown> {
+  return climate.call('api_commit_preview', {}, 'preview:commit').promise;
+}
+
+export function discardPreview(): void {
+  void climate.call('api_commit_preview', { discard: true }, 'preview:discard').promise.catch(() => undefined);
 }
 
 /**
@@ -102,7 +112,7 @@ export async function adoptParsed(
       const meta = metaFromPy(st, id, f.filename);
       meta.name = uniqueName(meta.name);
       names.add(meta.name);
-      if (overrides?.primaryColumn) meta.primaryColumn = overrides.primaryColumn;
+      if (overrides?.primaryColumn && st.columns.some((c) => c.name === overrides.primaryColumn)) meta.primaryColumn = overrides.primaryColumn;
       if (overrides?.valueUnit) meta.valueUnit = overrides.valueUnit;
       const doc = sheetFromStation(st);
       if (overrides?.valueUnit && meta.primaryColumn) {

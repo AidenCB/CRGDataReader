@@ -1,28 +1,21 @@
 import { useMemo, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
-import { fmtPct, fmtSigned, fmtNum, autoDigits, pText } from '../lib/format';
+import { fmtPct, fmtSigned, fmtNum, autoDigits, partialYearNotes, pText } from '../lib/format';
 import { HOMOG_VARIABLES, useQuality } from '../state/quality';
 import { useScope, useStore, type StationMeta } from '../state/store';
 import { isSheetEdited } from '../state/sheet';
-import type { AnnualSeries, CoverageVariable, Homogeneity, HomogVariable, QualityResult } from '../types';
+import type { AnnualSeries, Coverage, CoverageVariable, Homogeneity, HomogVariable, QualityResult } from '../types';
+import { NoteList } from './NoteList';
 import { PlotlyChart } from './PlotlyChart';
 
 const COVERAGE_ORDER = ['TMAX', 'TMIN', 'PRCP', 'SNOW', 'SNWD', 'TAVG'];
 
-function repairSummary(st: StationMeta): string {
+function repairSummary(st: StationMeta, coverage: Coverage | null | undefined): string {
   const parts: string[] = [];
   const applied = st.repairs.filter((r) => r.applied).length;
   if (applied) parts.push(`${applied} shifted row${applied === 1 ? '' : 's'} repaired`);
-  const r = st.dateRange;
-  if (r && st.kind !== 'annual_series') {
-    const partial: number[] = [];
-    if (!r.start.endsWith('-01-01')) partial.push(r.years[0]);
-    if (!r.end.endsWith('-12-31') && r.years[1] !== r.years[0]) partial.push(r.years[1]);
-    for (const y of partial) {
-      parts.push(`partial ${y} excluded`);
-    }
-  }
+  parts.push(...partialYearNotes(coverage));
   return parts.length ? parts.join(' · ') : 'No repairs';
 }
 
@@ -255,7 +248,16 @@ function SingleStation({ st }: { st: StationMeta }) {
   const annual = st.kind === 'annual_series';
 
   if (!q) {
-    if (res?.error) return <div className="inline-error" role="alert">Quality checks failed: {res.error}</div>;
+    if (res?.error) {
+      return (
+        <div className="inline-error" role="alert">
+          <span>Quality checks failed: {res.error}</span>
+          <button type="button" className="link-btn" onClick={res.retry}>
+            Try again
+          </button>
+        </div>
+      );
+    }
     return <div className="chart-placeholder" style={{ height: 180 }}>Checking data quality…</div>;
   }
   const cov = q.coverage;
@@ -266,6 +268,14 @@ function SingleStation({ st }: { st: StationMeta }) {
 
   return (
     <>
+      {st.warnings.length > 0 && (
+        <details className="plain-details">
+          <summary>Import notes ({st.warnings.length})</summary>
+          <div className="details-body">
+            <NoteList notes={st.warnings} limit={20} />
+          </div>
+        </details>
+      )}
       {annual ? (
         <p className="info-note">
           {st.name} is an annual series, so daily coverage does not apply. The homogeneity check below runs directly on its annual values.
@@ -276,7 +286,7 @@ function SingleStation({ st }: { st: StationMeta }) {
             <h2 className="sec-title">
               Variable coverage ({scope.yearStart}–{scope.yearEnd})
             </h2>
-            <span className="sec-note">{repairSummary(st)}</span>
+            <span className="sec-note">{repairSummary(st, cov)}</span>
           </div>
           {vars.length === 0 ? (
             <p className="stat-lead">No numeric variables were found in this file.</p>
@@ -350,7 +360,7 @@ function CompareTable() {
                   </td>
                   <td className="num">{s.kind === 'annual_series' ? '—' : fmtPct(v.PRCP?.overall_completeness)}</td>
                   <td>
-                    {repairSummary(s)}
+                    {repairSummary(s, q?.coverage)}
                     {edited ? ' · manual edits' : ''}
                   </td>
                   <td>
