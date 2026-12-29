@@ -81,10 +81,17 @@ function fixture(fn: string, p: Record<string, unknown>) {
     const wavelet = { years, periods: [2, 4], power: [values, values], sig95: [values, values], coi: [2, 2, 2, 2], global_power: [1, 2], global_signif: [1, 2] };
     return { series: { years, values }, errors: {}, mesa, wavelet: p.wavelet === false ? null : wavelet };
   }
-  if (fn === 'api_compare_all') return {
-    rows: (p.station_ids as string[]).map((station_id) => ({ station_id, index_type: (p.index_types as string[])[0], label, n: 9, slope_per_decade: 1, unit: '°F' })),
-    errors: [],
-  };
+  if (fn === 'api_compare_all') {
+    const it = (p.index_types as string[])[0];
+    const ids = p.station_ids as string[];
+    return {
+      rows: ids.map((station_id) => ({ station_id, index_type: it, label, n: 9, slope_per_decade: 1, unit: '°F' })),
+      series: Object.fromEntries(ids.map((station_id) => [station_id, {
+        [it]: { years, values, trend_line: [1, 2, 3, 4], gaussian_smooth: [1.5, 2, 2.5, 3.5] },
+      }])),
+      errors: [],
+    };
+  }
   if (fn === 'api_split_trends') return { before: { year_start: null, stats: { n: 0 } }, after: { year_start: null, stats: { n: 0 } } };
   return {
     index: { label, variable, unit: '°F', years, values, excluded_years: [{ year: 1952 }], notes: ['Each year needs at least 10 of 12 months.'], cutoff: null },
@@ -144,7 +151,9 @@ describe('monthly files', () => {
     await screen.findAllByText('Annual mean PRCP');
     expect(last('api_compare_all')).toMatchObject({ station_ids: ['A', 'B'], index_types: ['monthly'], value_column: 'PRCP' });
     expect(screen.getAllByText(/Possible PRCP shift ~1952/)).toHaveLength(2);
-    expect(layoutOf('Trend per decade by station').legend).toMatchObject({ y: 1.02, yanchor: 'bottom' });
+    const layout = layoutOf(/PRCP across stations/);
+    expectHorizontalHeading(layout, 'Annual mean PRCP (°F)');
+    expect(layout.legend).toMatchObject({ orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top' });
   });
 
   it('Quality counts months and tests the chosen column against other monthly files', async () => {

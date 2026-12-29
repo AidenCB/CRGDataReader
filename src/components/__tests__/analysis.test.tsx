@@ -80,11 +80,20 @@ function fixture(fn: string, p: Record<string, unknown>) {
       TMAX: { homogeneity: h },
     },
   };
-  if (fn === 'api_compare_all') return {
-    rows: [{ station_id: 'A', index_type: (p.index_types as string[])[0], label: 'Compared', n: 12, slope_per_decade: 2, unit: 'days',
-      linear_p: 0.01, linear_p_adjusted: 0.02, mk_p: 0.03, mk_p_modified: 0.09, significance: '**', significance_adjusted: '†' }],
-    errors: [],
-  };
+  if (fn === 'api_compare_all') {
+    const it = (p.index_types as string[])[0];
+    const ids = (p.station_ids as string[]) ?? ['A'];
+    return {
+      rows: ids.map((station_id, i) => ({
+        station_id, index_type: it, label: 'Compared', n: 12, slope_per_decade: 2 - i, unit: 'days',
+        linear_p: 0.01, linear_p_adjusted: 0.02, mk_p: 0.03, mk_p_modified: 0.09, significance: '**', significance_adjusted: '†',
+      })),
+      series: Object.fromEntries(ids.map((station_id, i) => [station_id, {
+        [it]: { years, values: values.map((v) => (v === null ? null : v + i)), trend_line: [9 + i, 8 + i, 7 + i, 6 + i, 5 + i], gaussian_smooth: [9.5 + i, 8.5 + i, 7.5 + i, 6.5 + i, 5.5 + i] },
+      }])),
+      errors: [],
+    };
+  }
   if (fn === 'api_split_trends') return {
     break_year: p.break_year,
     before: { year_start: 1980, year_end: 2000, stats: {
@@ -164,20 +173,17 @@ describe('autocorrelation setting', () => {
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
   });
 
-  it('switches Compare All labels, table and CSV order without recomputing', async () => {
+  it('switches Compare All table and CSV order without recomputing', async () => {
     show({ tab: 'trends', selected: 'all' });
-    const row = (await screen.findByText('No shift detected')).closest('tr')!;
-    const bars = () => JSON.parse(screen.getByRole('img').dataset.traces!)[0].text;
+    const row = (await screen.findAllByText('No shift detected'))[0].closest('tr')!;
     const csvHeader = () => {
       fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
       return vi.mocked(downloadText).mock.calls.at(-1)![1];
     };
-    expect(bars()).toEqual(['†']);
     expect(row.textContent).toContain('0.020.09†');
     expect(csvHeader()).toContain('Adjusted linear p,Modified Mann-Kendall p,Adjusted significance,Linear p,Mann-Kendall p,Significance');
     const calls = vi.mocked(climate.call).mock.calls.length;
     fireEvent.click(toggle());
-    expect(bars()).toEqual(['**']);
     expect(row.textContent).toContain('0.010.03**');
     expect(csvHeader()).toContain('Linear p,Mann-Kendall p,Significance,Adjusted linear p');
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
@@ -252,16 +258,38 @@ describe('daily analysis views', () => {
     await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'warm_nights', threshold: 95 }));
   });
 
-  it('uses the common period for comparison checks and exports, including the four-extreme overlay', async () => {
+  it('plots Compare All as a multi-station line overlay with layer controls and common-period checks', async () => {
     show({ tab: 'trends', selected: 'all' });
-    await screen.findByText('No shift detected');
+    await screen.findAllByText('No shift detected');
     const range = { year_start: 1990, year_end: 2015 };
     expect(payloads('api_quality')).toHaveLength(2);
     for (const p of payloads('api_quality')) expect(p).toMatchObject(range);
-    fireEvent.click(screen.getByLabelText('Show all four extremes'));
-    await waitFor(() => expect(screen.getAllByText('No shift detected')).toHaveLength(4));
-    expect(payloads('api_compare_all')).toHaveLength(4);
-    for (const p of payloads('api_compare_all')) expect(p).toMatchObject(range);
+    expect(payloads('api_compare_all')).toHaveLength(1);
+    expect(payloads('api_compare_all')[0]).toMatchObject(range);
+
+    const traces = () => JSON.parse(screen.getByRole('img').dataset.traces!) as Array<Record<string, any>>;
+    // Default compareLayers: 9-yr Gaussian + Linear trend (2 traces per station, 1 legend & 1 hover per station).
+    expect(traces().every((t) => t.type === 'scatter' && t.mode === 'lines')).toBe(true);
+    expect(traces()).toHaveLength(4);
+    expect(traces().filter((t) => t.showlegend)).toHaveLength(2);
+    expect(traces().filter((t) => t.hovertemplate)).toHaveLength(2);
+    expect(traces().filter((t) => t.hoverinfo === 'skip')).toHaveLength(2);
+    // Distinct colors for stations A and B.
+    expect(traces()[0].line.color).not.toBe(traces()[2].line.color);
+
+    // Turning Annual on adds translucent backdrop lines; unchecking Gaussian & Trend keeps the last checked layer enabled.
+    const layers = within(screen.getByRole('group', { name: 'Comparison chart layers' }));
+    const annualBox = layers.getByRole<HTMLInputElement>('checkbox', { name: 'Annual' });
+    const trendBox = layers.getByRole<HTMLInputElement>('checkbox', { name: 'Linear trend' });
+    const gaussBox = layers.getByRole<HTMLInputElement>('checkbox', { name: '9-yr Gaussian' });
+    expect(annualBox.checked).toBe(false);
+    fireEvent.click(annualBox);
+    expect(traces()).toHaveLength(6);
+    fireEvent.click(gaussBox);
+    fireEvent.click(trendBox);
+    expect(annualBox.disabled).toBe(true);
+    expect(traces()).toHaveLength(2);
+
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
     expect(vi.mocked(downloadText).mock.calls.at(-1)?.[1]).toContain('No shift detected');
   });
@@ -290,6 +318,6 @@ describe('daily analysis views', () => {
     expect(payloads('api_compare_all').at(-1)).toMatchObject({
       index_types: ['custom'], custom_index: { column: 'TAVG', aggregation: 'heating_degree_days', threshold: { value: 65, unit: '°F' } },
     });
-    await screen.findByText('Not tested');
+    await screen.findAllByText('Not tested');
   });
 });

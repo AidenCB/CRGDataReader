@@ -176,6 +176,7 @@ describe('saved workspace compatibility', () => {
       hot: 95, warm_nights: 95, cold_days: 5, cold: 9, heavy: { value: 2, unit: 'in' }, storm5: { value: 3, unit: 'in' },
     });
     expect(settings.layers).toEqual({ annual: false, gauss: true, trend: true, resid: false });
+    expect(settings.compareLayers).toEqual({ annual: false, gauss: true, trend: true });
     expect(settings.cycles).toEqual({ index: 'hot', series: 'values', arOrder: null, criterion: 'fpe' });
     expect(settings.customIndex).toMatchObject({ season: 'JJA', aggregation: 'mean', base: { value: 70, unit: '°F' } });
     expect(INITIAL_STATE.settings.thresholds.heavy.value).toBe(1);

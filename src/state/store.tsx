@@ -61,6 +61,7 @@ export interface Settings {
   thresholds: Record<ExtremeType, number> & { heavy: PrecipThreshold; storm5: PrecipThreshold };
   customIndex: CustomIndexSettings;
   layers: { annual: boolean; trend: boolean; gauss: boolean; resid: boolean };
+  compareLayers: { annual: boolean; trend: boolean; gauss: boolean };
   /** Judge trends by their autocorrelation-adjusted p-values. */
   adjustAutocorr: boolean;
   homogVar: HomogVariable;
@@ -89,6 +90,7 @@ export const DEFAULT_SETTINGS: Settings = {
     fixed: { value: 0, unit: null }, base: { value: 65, unit: '°F' },
   },
   layers: { annual: true, trend: true, gauss: true, resid: false },
+  compareLayers: { annual: false, trend: true, gauss: true },
   adjustAutocorr: true,
   homogVar: 'TMIN',
   seriesColumn: { monthly: '', annual: '' },
@@ -117,6 +119,7 @@ export function restoreSettings(saved: StoredOptions<Settings> | null): Settings
       storm5: { ...d.thresholds.storm5, ...thresholds?.storm5 },
     },
     layers: { ...d.layers, ...saved?.layers },
+    compareLayers: { ...d.compareLayers, ...saved?.compareLayers },
     seriesColumn: { ...d.seriesColumn, ...saved?.seriesColumn },
     monthlySeason: saved?.monthlySeason ?? d.monthlySeason,
     cycles: { ...d.cycles, ...saved?.cycles, index: cycleIndex && INDEX_ORDER.includes(cycleIndex) ? cycleIndex : d.cycles.index },
