@@ -1,6 +1,7 @@
 import type { VirtualItem } from '@tanstack/react-virtual';
-import type { CSSProperties, KeyboardEvent, MutableRefObject, PointerEvent as RPointerEvent, RefObject } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent, MutableRefObject, PointerEvent as RPointerEvent, RefObject } from 'react';
 import { colLetter, fmtInt } from '../../lib/format';
+import { formulaText } from '../../state/formulas';
 import { cellKey, displayValue, isNumericType, type CellValue, type SheetColumn, type SheetRow, type SheetSnapshot } from '../../state/sheet';
 import type { Repair } from '../../types';
 import { GUTTER_W, HEAD_H, ROW_H, type Editing, type Filter, type Pos, type Rect, type SelectionAggregates } from './types';
@@ -33,7 +34,7 @@ interface SheetGridProps {
   onStartResize: (e: RPointerEvent, ci: number) => void;
   onCellDown: (e: RPointerEvent<HTMLDivElement>) => void;
   onCellOver: (e: RPointerEvent<HTMLDivElement>) => void;
-  onCellDoubleClick: () => void;
+  onCellDoubleClick: (e: MouseEvent<HTMLDivElement>) => void;
   onGutterDown: (e: RPointerEvent, r: number) => void;
   onToggleChecked: (id: number) => void;
   onEditingTextChange: (text: string) => void;
@@ -90,11 +91,12 @@ export function SheetGrid(p: SheetGridProps) {
                 }}
                 className={`col-head${p.popoverCol === vc.index ? ' open' : inRange ? ' in-range' : ''}`}
                 style={{ left: vc.start, width: vc.size }}
+                title={col.formula ? `Calculated from ${formulaText(col.formula, cols)}` : col.name}
                 aria-haspopup="dialog"
                 aria-expanded={p.popoverCol === vc.index}
                 onClick={() => p.onOpenColumn(vc.index)}
               >
-                <span className="col-letter">{colLetter(vc.index)}</span>
+                <span className="col-letter">{colLetter(vc.index)}{col.formula && ' · fx'}</span>
                 <span className="col-name">
                   {col.name} {col.unit && <span className="col-unit">{col.unit}</span>}
                 </span>
@@ -168,6 +170,7 @@ export function SheetGrid(p: SheetGridProps) {
                       key={col.key}
                       id={`cell-${vr.index}-${vc.index}`}
                       role="gridcell"
+                      aria-readonly={!!col.formula}
                       aria-selected={inRange || (vr.index === active.r && vc.index === active.c)}
                       className={cls}
                       data-r={vr.index}

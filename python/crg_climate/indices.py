@@ -3,9 +3,11 @@
 Supported ``index_type`` values:
 
 ==============  ==========================================================
-``hot``         Days per year with TMAX above a cutoff (default: the 95th
-                percentile of all valid daily TMAX in the selected years).
-``cold``        Days per year with TMIN below a cutoff (default: 5th percentile).
+``hot``         Hot days (TMAX above the 95th percentile by default).
+``warm_nights`` Warm nights (TMIN above the 95th percentile).
+``cold_days``   Cold days (TMAX below the 5th percentile).
+``cold``        Cold nights (TMIN below the 5th percentile).
+``custom``      Annual or seasonal aggregation of a numeric column.
 ``prcp``        Total annual precipitation.
 ``heavy``       Days per year with PRCP above a threshold (default 1.0 in).
 ``storm5``      Storm events per year whose 5-day precipitation total exceeds
@@ -25,27 +27,37 @@ Precipitation thresholds are stored canonically in inches.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Union
+from datetime import date
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Union
 
 import numpy as np
 
 from ._util import DailyCalendar, clean_float, days_in_year, find_column, ordinal, to_list
 
 __all__ = ["compute_annual_index", "compute_annual_variable", "ANNUAL_VARIABLES", "INDEX_TYPES",
-           "convert_temperature", "convert_precip"]
+           "TEMPERATURE_EXTREMES", "convert_temperature", "convert_precip"]
 
-INDEX_TYPES = ("hot", "cold", "prcp", "heavy", "storm5", "annual_series")
+
+class TemperatureExtreme(NamedTuple):
+    variable: str
+    comparison: str
+    percentile: int
+
+
+TEMPERATURE_EXTREMES = {
+    "hot": TemperatureExtreme("TMAX", ">", 95),
+    "warm_nights": TemperatureExtreme("TMIN", ">", 95),
+    "cold_days": TemperatureExtreme("TMAX", "<", 5),
+    "cold": TemperatureExtreme("TMIN", "<", 5),
+}
+INDEX_TYPES = (*TEMPERATURE_EXTREMES, "prcp", "heavy", "storm5", "custom", "annual_series")
 
 MM_PER_INCH = 25.4
 
 _DEFAULTS = {
-    "hot": {"mode": "percentile", "value": 95.0},
-    "cold": {"mode": "percentile", "value": 5.0},
     "heavy": {"value": 1.0, "unit": "in"},
     "storm5": {"value": 3.0, "unit": "in"},
 }
-
-_VARIABLE = {"hot": "TMAX", "cold": "TMIN", "prcp": "PRCP", "heavy": "PRCP", "storm5": "PRCP"}
 
 #: Variables with a plain annual aggregate (used for homogeneity checks).
 ANNUAL_VARIABLES = {"TMIN": "mean", "TMAX": "mean", "PRCP": "total"}
@@ -126,9 +138,19 @@ def convert_precip(x: Any, from_unit: str, to_unit: str) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _percentile_pool(arr: np.ndarray, slices: Dict[int, slice], variable: str, y0: int, y1: int) -> np.ndarray:
+    selected = np.zeros(arr.size, dtype=bool)
+    for segment in slices.values():
+        selected[segment] = True
+    pool = arr[selected & np.isfinite(arr)]
+    if not pool.size:
+        raise ValueError(f"No eligible {variable} observations for a percentile in {y0}-{y1}.")
+    return pool
+
+
 def _resolve_temperature_threshold(index_type: str, threshold: Any, display_unit: str) -> Dict[str, Any]:
     """``None`` -> default percentile; number -> percentile; dict -> as given."""
-    t = dict(_DEFAULTS[index_type])
+    t = {"mode": "percentile", "value": TEMPERATURE_EXTREMES[index_type].percentile}
     if isinstance(threshold, (int, float)):
         t = {"mode": "percentile", "value": float(threshold)}
     elif isinstance(threshold, dict):
@@ -215,6 +237,142 @@ def _count_storm_events(precip: np.ndarray, years: np.ndarray, threshold: float,
 
 
 # ---------------------------------------------------------------------------
+# Custom indices
+# ---------------------------------------------------------------------------
+
+
+_SEASON_START = {"DJF": 12, "MAM": 3, "JJA": 6, "SON": 9}
+_DEGREE_DAYS = ("heating_degree_days", "cooling_degree_days")
+_CUSTOM_AGGREGATIONS = ("mean", "sum", "days_above", "days_below", "max_consecutive_above",
+                        "max_consecutive_below", *_DEGREE_DAYS)
+
+
+def _period_slices(cal: DailyCalendar, y0: int, y1: int, season: str):
+    """Slices clipped to the record, with unclipped lengths for completeness."""
+    if season == "Annual":
+        return cal.year_slices(y0, y1), {y: days_in_year(y) for y in range(y0, y1 + 1)}
+    if season not in _SEASON_START:
+        raise ValueError("Choose Annual, DJF, MAM, JJA or SON.")
+    slices, expected = {}, {}
+    for y in range(y0, y1 + 1):
+        # Winter is labelled by the year containing January and February.
+        month = _SEASON_START[season]
+        start = date(y - 1 if season == "DJF" else y, month, 1).toordinal()
+        end = date(y, month % 12 + 3, 1).toordinal()
+        expected[y] = end - start
+        a, b = max(start - cal.ordinal0, 0), min(end - cal.ordinal0, cal.year.size)
+        if a < b:
+            slices[y] = slice(a, b)
+    return slices, expected
+
+
+def _custom_units(columns, variable, source_units, display_units):
+    """Use explicit column units, including temperature *intervals* from formulas."""
+    meta = next((c for c in columns if isinstance(c, dict) and c["name"] == variable), {})
+    kind = meta.get("kind")
+    if kind in ("date", "year", "attributes", "text") or meta.get("numeric") is False:
+        raise ValueError(f"Choose a numeric daily column instead of {variable}.")
+    src = meta.get("unit")
+    if not src and (kind == "temperature" or (not meta and variable.upper() in ("TMAX", "TMIN", "TAVG"))):
+        src = _source_unit(source_units, "temperature")
+    if not src and (kind in ("precipitation", "snow") or (not meta and variable.upper() in ("PRCP", "SNOW", "SNWD"))):
+        src = _source_unit(source_units, "snow" if variable.upper() in ("SNOW", "SNWD") else "precipitation")
+    if src in ("°C", "°F"):
+        return src, _temp_unit(display_units)
+    if src in ("Δ°C", "Δ°F"):
+        return src, "Δ" + _temp_unit(display_units)
+    if src in ("mm", "in"):
+        return src, _precip_unit(display_units)
+    return src, src
+
+
+def _convert_custom(value, src, dest):
+    if src == dest:
+        return value
+    if src in ("Δ°C", "Δ°F") and dest in ("Δ°C", "Δ°F"):
+        return value * (5 / 9 if dest == "Δ°C" else 9 / 5)
+    if src in ("°C", "°F") and dest in ("°C", "°F"):
+        return convert_temperature(value, src, dest)
+    if src in ("mm", "in") and dest in ("mm", "in"):
+        return convert_precip(value, src, dest)
+    raise ValueError(f"Threshold unit {src} does not match this column ({dest or 'no unit'}).")
+
+
+def _longest_run(mask: np.ndarray) -> int:
+    # Slots for missing dates remain False, so a gap always ends a run.
+    edges = np.flatnonzero(np.diff(np.r_[False, mask, False]))
+    return int((edges[1::2] - edges[::2]).max(initial=0))
+
+
+def _custom_values(spec, variable, arr, years, eligible, src, disp, notes):
+    """Aggregate only screened periods. Counts use strict source-unit comparisons."""
+    agg = spec.get("aggregation")
+    if agg not in _CUSTOM_AGGREGATIONS:
+        raise ValueError(f"Choose an aggregation from {_CUSTOM_AGGREGATIONS}.")
+    season = spec.get("season", "Annual")
+    if season == "DJF":
+        notes.append("DJF includes December of the previous year and January–February of the labelled year.")
+    if agg in ("mean", "sum"):
+        reduce = np.nanmean if agg == "mean" else np.nansum
+        values = [clean_float(reduce(_convert_custom(arr[eligible[y]], src, disp))) if y in eligible else None
+                  for y in years]
+        if agg == "sum":
+            notes.append("Sums include observed days only.")
+        return values, None, disp, f"{season} {agg} of {variable}"
+
+    threshold = spec.get("threshold")
+    if not isinstance(threshold, dict) or clean_float(threshold.get("value"), None) is None:
+        raise ValueError("Enter a finite threshold or base temperature.")
+    mode = threshold.get("mode", "fixed")
+    number = float(threshold["value"])
+    degree_days = agg in _DEGREE_DAYS
+    if degree_days and (mode != "fixed" or disp not in ("°F", "°C")):
+        raise ValueError("Degree days need a temperature column and a fixed base temperature.")
+    if mode == "percentile":
+        if not 0 < number < 100:
+            raise ValueError("Percentile must be between 0 and 100.")
+        pool = _percentile_pool(arr, eligible, variable, years[0], years[-1])
+        cut = float(np.percentile(pool, number))
+        notes.append(f"The {ordinal(number)} percentile uses {pool.size} valid daily observations "
+                     "from eligible periods at this station.")
+    elif mode == "fixed":
+        cut = _convert_custom(number, threshold.get("unit") or disp, src)
+    else:
+        raise ValueError("Choose a fixed threshold or a percentile.")
+    shown = _convert_custom(cut, src, disp)
+    above = agg.endswith("_above") or agg == "cooling_degree_days"
+    comparison = ">" if above else "<"
+    cutoff = {"mode": mode, "value": clean_float(shown), "unit": disp,
+              "source_value": clean_float(cut), "source_unit": src, "comparison": comparison,
+              "percentile": number if mode == "percentile" else None}
+    consecutive = agg.startswith("max_consecutive")
+    if degree_days:
+        unit = f"{disp}·days"
+        label = f"{season} {agg.replace('_', ' ')} ({variable}, base {shown:g}{disp})"
+        notes.append("Degree days sum positive daily departures from the base, using observed days only.")
+    else:
+        unit = "days"
+        level = f"{ordinal(number)} percentile" if mode == "percentile" else f"{shown:g} {disp or ''}".rstrip()
+        label = f"{season} {'longest run' if consecutive else 'days'} with {variable} {comparison} {level}"
+        if consecutive:
+            notes.append("Missing days end a run. Each period starts a new count.")
+    values = []
+    for y in years:
+        if y not in eligible:
+            values.append(None)
+            continue
+        seg = arr[eligible[y]]
+        if degree_days:
+            departure = seg - cut if above else cut - seg
+            total = np.nansum(np.maximum(departure, 0))
+            values.append(clean_float(_convert_custom(total, "Δ" + src, "Δ" + disp)))
+        else:
+            mask = seg > cut if above else seg < cut
+            values.append(_longest_run(mask) if consecutive else int(mask.sum()))
+    return values, cutoff, unit, label
+
+
+# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -271,6 +429,7 @@ def compute_annual_index(
     date_column: str = "DATE",
     value_column: Optional[str] = None,
     calendar: Optional[DailyCalendar] = None,
+    custom_index: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute one annual index from daily rows (see module docstring).
 
@@ -283,10 +442,10 @@ def compute_annual_index(
     year_start, year_end:
         Inclusive analysis range (defaults to the full record).
     threshold:
-        * ``hot``/``cold``: ``None`` (95th / 5th percentile), a number
+        * Temperature extremes: ``None`` (95th / 5th percentile), a number
           (percentile), ``{"mode": "percentile", "value": 90}`` or
           ``{"mode": "fixed", "value": 90, "unit": "°F"}``. A percentile is
-          taken over the analysis range unless ``"baseline": [1981, 2010]``
+          taken over eligible years unless ``"baseline": [1981, 2010]``
           names a fixed reference period (which may lie outside that range).
         * ``heavy``/``storm5``: ``None`` (1.0 in / 3.0 in), a number in the
           display unit, or ``{"value": 25.5, "unit": "mm"}``.
@@ -301,6 +460,11 @@ def compute_annual_index(
         Window length for ``storm5`` (default 5).
     calendar:
         A :class:`DailyCalendar` already built from ``rows``, to avoid rebuilding it.
+    custom_index:
+        For ``index_type="custom"``, a numeric ``column``, an ``aggregation``, an
+        optional ``season`` (Annual, DJF, MAM, JJA or SON) and, where needed,
+        a ``threshold`` with ``mode`` (fixed or percentile), ``value`` and optional
+        ``unit``. DJF is labelled by the year of January.
 
     Returns
     -------
@@ -314,13 +478,26 @@ def compute_annual_index(
     if index_type == "annual_series" or (rows and "YEAR" in rows[0] and date_column not in rows[0]):
         return _annual_passthrough(rows, columns, value_column, year_start, year_end)
 
-    variable = _VARIABLE[index_type]
+    if not 0 <= min_valid_fraction <= 1:
+        raise ValueError("min_valid_fraction must be between 0 and 1.")
+    extreme = TEMPERATURE_EXTREMES.get(index_type)
+    variable = extreme.variable if extreme else "PRCP"
+    season = "Annual"
+    if index_type == "custom":
+        if not isinstance(custom_index, dict) or not custom_index.get("column"):
+            raise ValueError("Choose a numeric column for the custom index.")
+        variable = str(custom_index["column"])
+        season = custom_index.get("season", "Annual")
     src_sys = _system(source_units)
     disp_sys = _system(display_units)
     src_t, disp_t = _source_unit(source_units, "temperature"), _temp_unit(disp_sys)
     src_p, disp_p = _source_unit(source_units, "precipitation"), _precip_unit(disp_sys)
 
-    column = find_column(rows, variable) or variable
+    column = find_column(rows, variable)
+    if column is None:
+        raise ValueError(f"This station has no {variable} column.")
+    if index_type == "custom":
+        custom_src, custom_disp = _custom_units(columns, column, source_units, disp_sys)
     cal = calendar
     if cal is None or column not in cal.values:
         cal = DailyCalendar(rows, date_column=date_column, variables=[column])
@@ -329,7 +506,7 @@ def compute_annual_index(
     y1 = cal.last.year if year_end is None else int(year_end)
     if y1 < y0:
         raise ValueError("year_end must be >= year_start")
-    slices = cal.year_slices(y0, y1)
+    slices, expected_days = _period_slices(cal, y0, y1, season)
     years = list(range(y0, y1 + 1))
 
     # Valid-day screening (identical for every index).
@@ -340,41 +517,38 @@ def compute_annual_index(
         s = slices.get(y)
         nvalid = int(np.isfinite(arr[s]).sum()) if s is not None else 0
         record_days = (s.stop - s.start) if s is not None else 0
-        expected = days_in_year(y)
+        expected = expected_days[y]
         valid_days.append(nvalid)
-        ok = nvalid >= min_valid_fraction * expected - 1e-9
+        ok = nvalid > 0 and nvalid >= min_valid_fraction * expected - 1e-9
         year_ok[y] = ok
         if not ok:
             if record_days == 0:
                 reason = "no data"
             elif record_days < expected:
-                reason = f"partial year ({record_days} days)"
+                reason = f"partial {'year' if season == 'Annual' else season} ({record_days} days)"
             else:
                 reason = f"missing data ({nvalid} of {expected} days valid)"
             excluded.append({"year": y, "reason": reason, "valid_days": nvalid, "expected_days": expected})
-
-    in_range = np.zeros(arr.size, dtype=bool)
-    for s in slices.values():
-        in_range[s] = True
 
     cutoff: Optional[Dict[str, Any]] = None
     notes: List[str] = []
     values: List[Optional[float]] = []
 
-    if index_type in ("hot", "cold"):
+    eligible = {y: s for y, s in slices.items() if year_ok[y]}
+    if index_type == "custom":
+        values, cutoff, unit, label = _custom_values(custom_index, column, arr, years, eligible,
+                                                    custom_src, custom_disp, notes)
+    elif extreme:
         t = _resolve_temperature_threshold(index_type, threshold, disp_t)
-        p0, p1 = t.get("baseline", (y0, y1))
-        in_pool = in_range
-        if "baseline" in t:
-            in_pool = np.zeros(arr.size, dtype=bool)
-            for s in cal.year_slices(max(p0, cal.first.year), min(p1, cal.last.year)).values():
-                in_pool[s] = True
-        pool = arr[in_pool & np.isfinite(arr)]
-        if pool.size == 0:
-            raise ValueError(f"No valid {variable} values in {p0}-{p1}.")
         if t["mode"] == "percentile":
+            p0, p1 = t.get("baseline", (y0, y1))
+            pool_slices = (cal.year_slices(max(p0, cal.first.year), min(p1, cal.last.year))
+                           if "baseline" in t else eligible)
+            pool = _percentile_pool(arr, pool_slices, variable, p0, p1)
             cut_src = float(np.percentile(pool, t["value"]))
-            notes.append(f"Cutoff is the {ordinal(t['value'])} percentile of {pool.size} daily {variable} values ({p0}-{p1}).")
+            source = "baseline" if "baseline" in t else "eligible years"
+            notes.append(f"Cutoff is the {ordinal(t['value'])} percentile of {pool.size} daily {variable} values "
+                         f"from the {source} ({p0}-{p1}).")
             if "baseline" in t and (p0 < cal.first.year or p1 > cal.last.year):
                 notes.append(f"The record ({cal.first.year}-{cal.last.year}) does not cover the whole baseline.")
         else:
@@ -384,7 +558,7 @@ def compute_annual_index(
             "mode": t["mode"], "percentile": t["value"] if t["mode"] == "percentile" else None,
             "value": clean_float(cut_disp), "unit": disp_t,
             "source_value": clean_float(cut_src), "source_unit": src_t,
-            "comparison": ">" if index_type == "hot" else "<",
+            "comparison": extreme.comparison,
             "baseline": list(t["baseline"]) if "baseline" in t else None,
         }
         for y in years:
@@ -393,9 +567,10 @@ def compute_annual_index(
                 continue
             seg = arr[slices[y]]
             seg = seg[np.isfinite(seg)]
-            values.append(float((seg > cut_src).sum() if index_type == "hot" else (seg < cut_src).sum()))
+            values.append(float((seg > cut_src).sum() if extreme.comparison == ">" else (seg < cut_src).sum()))
         unit = "days"
-        label = (f"Days with {variable} {'>' if index_type == 'hot' else '<'} "
+        noun = "Days" if variable == "TMAX" else "Nights"
+        label = (f"{noun} with {variable} {extreme.comparison} "
                  + (f"{ordinal(t['value'])} percentile" if t["mode"] == "percentile" else f"{cut_disp:g}{disp_t}"))
 
     elif index_type == "prcp":

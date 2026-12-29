@@ -1,0 +1,180 @@
+"""Calendar, reference and cutoff regressions for the analysis endpoints."""
+
+from datetime import date, timedelta
+import json
+
+import numpy as np
+import pytest
+
+from crg_climate import compute_annual_index, homogeneity_check, worker_api
+
+
+def daily_rows(start, end, make_values):
+    day = date.fromisoformat(start)
+    last = date.fromisoformat(end)
+    while day <= last:
+        yield {"DATE": day.isoformat(), **make_values(day)}
+        day += timedelta(days=1)
+
+
+def call(endpoint, **payload):
+    result = json.loads(endpoint(payload))
+    assert result["ok"], result.get("error")
+    return result["result"]
+
+
+def test_significant_but_distant_break_years_are_not_one_shift():
+    values = [0] * 40 + [1] * 35 + [10] * 5
+    result = homogeneity_check(range(1900, 1980), values)
+    assert result["pettitt_significant"] and result["snht_significant"]
+    assert (result["pettitt_break_year"], result["snht_break_year"]) == (1940, 1975)
+    assert result["break_year_disagreement"] and not result["shift_detected"]
+    assert result["break_year"] is result["delta"] is None
+    assert "1940" in result["note"] and "1975" in result["note"]
+
+
+def test_reference_composition_preserves_shared_warming_and_real_breaks():
+    def station(name, offset, first=1900, last=1979, shift=0):
+        rows = [{"YEAR": y, "VALUE": 50 + offset + 0.07 * (y - 1900) + (shift if y >= 1935 else 0)}
+                for y in range(first, last + 1) if y != 1912]
+        return {"id": name, "kind": "annual_series", "columns": ["YEAR", "VALUE"], "rows": rows}
+
+    refs = [station("full", -10), station("late", 20, first=1920),
+            station("early", 42, last=1950), station("outside", 200, first=1980, last=2000)]
+    for step in (0, 3):
+        result = call(worker_api.api_quality, station=station("target", 0, shift=step),
+                      homogeneity_variables=["series"], reference_stations=refs)
+        h = result["homogeneity_by_variable"]["series"]["homogeneity"]
+        assert h["mode"] == "relative" and h["reference_ids"] == ["full", "late", "early"]
+        assert h["n"] == 79 and 1912 not in h["years"]
+        assert h["shift_detected"] is bool(step)
+        if step:
+            assert h["break_year"] == 1935
+            assert h["delta"] == pytest.approx(step)
+        else:
+            assert np.allclose(h["values"], 0)
+
+
+@pytest.mark.parametrize("index,variable,comparison,percentile", [
+    ("hot", "TMAX", ">", 95), ("warm_nights", "TMIN", ">", 95),
+    ("cold_days", "TMAX", "<", 5), ("cold", "TMIN", "<", 5),
+])
+def test_extremes_use_their_own_column_and_only_eligible_years(index, variable, comparison, percentile):
+    def values(day):
+        if day.year == 2000:
+            return {"TMAX": 50 + day.day, "TMIN": day.day}
+        boundary = 110 if day.year == 1999 else -40
+        return {"TMAX": boundary, "TMIN": boundary - 10}
+
+    rows = list(daily_rows("1999-09-01", "2001-03-31", values))
+    pool = [r[variable] for r in rows if r["DATE"].startswith("2000")]
+    cutoff = np.percentile(pool, percentile)
+    result = compute_annual_index(rows, ["TMAX", "TMIN"], index)
+    assert result["variable"] == variable
+    assert result["cutoff"]["comparison"] == comparison
+    assert result["cutoff"]["percentile"] == percentile
+    assert result["cutoff_value"] == pytest.approx(cutoff)
+    count = sum(x > cutoff if comparison == ">" else x < cutoff for x in pool)
+    assert result["values"] == [None, count, None]
+
+    fixed = compute_annual_index(rows, ["TMAX", "TMIN"], index, threshold={"mode": "fixed", "value": pool[10]})
+    assert fixed["values"] == [None, sum(x > pool[10] if comparison == ">" else x < pool[10] for x in pool), None]
+    explicit = compute_annual_index(rows, ["TMAX", "TMIN"], index, 2000, 2000,
+                                    threshold={"baseline": [1999, 1999]})
+    assert explicit["cutoff_value"] == rows[0][variable]
+
+
+def custom(rows, column, aggregation, *, season="Annual", threshold=None, columns=None, **kwargs):
+    spec = {"column": column, "aggregation": aggregation, "season": season, "threshold": threshold}
+    return compute_annual_index(rows, columns or list(rows[0]), "custom", custom_index=spec, **kwargs)
+
+
+@pytest.mark.parametrize("season,expected", [("DJF", 91), ("MAM", 92), ("JJA", 92), ("SON", 91), ("Annual", 366)])
+def test_season_boundaries_and_leap_year(season, expected):
+    rows = list(daily_rows("1999-12-01", "2000-12-31", lambda d: {"SNOW": 2 if d.year == 1999 else 1}))
+    out = custom(rows, "SNOW", "sum", year_start=2000, season=season, display_units="metric")
+    assert out["valid_days"] == [expected]
+    assert out["unit"] == "mm"
+    assert out["values"][0] == pytest.approx(25.4 * (expected + (31 if season == "DJF" else 0)))
+    mean = custom(rows, "SNOW", "mean", year_start=2000, season=season)
+    assert mean["values"][0] == pytest.approx(1 + (31 / 91 if season == "DJF" else 0))
+
+
+def test_custom_percentile_counts_only_valid_periods_and_no_offseason_data():
+    def values(d):
+        if d.year == 1999 or d.month not in (6, 7, 8):
+            return {"flow": 900}
+        return {"flow": d.day}
+
+    rows = list(daily_rows("1999-08-01", "2000-12-31", values))
+    cut = {"mode": "percentile", "value": 50}
+    for agg, above in (("days_above", True), ("days_below", False)):
+        result = custom(rows, "flow", agg, season="JJA", threshold=cut)
+        assert result["valid_days"] == [31, 92] and result["valid_year_count"] == 1
+        assert result["cutoff_value"] == 16
+        assert result["values"] == [None, 44 if above else 45]
+        assert result["excluded_years"][0]["expected_days"] == 92
+
+
+def test_season_screening_uses_full_winter_and_gaps_break_streaks():
+    rows = list(daily_rows("2000-01-01", "2001-02-28", lambda d: {"SNWD": 2 if d.month in (12, 1) else 0}))
+    rows = [r for r in rows if r["DATE"] != "2001-01-02"]
+    rows[-15]["SNWD"] = None
+    for aggregation, expected in [("max_consecutive_above", 32), ("max_consecutive_below", 14),
+                                  ("days_above", 61), ("days_below", 27)]:
+        result = custom(rows, "SNWD", aggregation, season="DJF", threshold={"value": 25.4, "unit": "mm"})
+        assert result["valid_days"] == [60, 88]
+        assert result["values"] == [None, expected]
+        assert result["cutoff_value"] == pytest.approx(1)
+    assert custom(rows, "SNWD", "max_consecutive_above", season="DJF",
+                  threshold={"value": 2})["values"] == [None, 0]
+
+
+def test_degree_days_convert_differences_and_means_as_distinct_quantities():
+    rows = list(daily_rows("2001-01-01", "2001-12-31", lambda d: {"TAVG": 41 if d.month == 1 else 14, "DTR": 18}))
+    for aggregation, expected in [("heating_degree_days", 334 * 10), ("cooling_degree_days", 31 * 5)]:
+        result = custom(rows, "TAVG", aggregation, threshold={"value": 32, "unit": "°F"}, display_units="metric")
+        assert result["unit"] == "°C·days" and result["cutoff_value"] == 0
+        assert result["values"] == [expected]
+    dtr = custom(rows, "DTR", "mean", columns=[{"name": "DTR", "unit": "Δ°F", "kind": "numeric"}],
+                 display_units="metric")
+    assert dtr["unit"] == "Δ°C" and dtr["values"] == [10]
+
+
+@pytest.mark.parametrize("column,agg,season,threshold", [
+    ("missing", "sum", "Annual", None), ("DATE", "sum", "Annual", None),
+    ("SNOW", "other", "Annual", None), ("SNOW", "sum", "winter", None),
+    ("SNOW", "days_above", "Annual", {"value": 100, "mode": "percentile"}),
+    ("SNOW", "days_above", "Annual", {"value": float("inf")}),
+    ("SNOW", "days_below", "Annual", {"value": 10, "unit": "°C"}),
+    ("SNOW", "heating_degree_days", "Annual", {"value": 65}),
+])
+def test_invalid_definitions_fail_clearly(column, agg, season, threshold):
+    rows = [{"DATE": "2001-01-01", "SNOW": 1}]
+    cols = [{"name": "DATE", "kind": "date"}, {"name": "SNOW", "kind": "snow"}]
+    with pytest.raises(ValueError):
+        custom(rows, column, agg, columns=cols, season=season, threshold=threshold)
+
+
+def test_synced_derived_column_reaches_trends_cycles_and_compare():
+    def values(d):
+        return {"RANGE": 10 + (d.year % 7) + d.month / 10}
+
+    rows = list(daily_rows("1970-01-01", "2009-12-31", values))
+    cols = [{"name": "DATE", "kind": "date"}, {"name": "RANGE", "kind": "numeric", "unit": "Δ°F", "derived": True}]
+    for sid in ("a-derived", "b-derived"):
+        call(worker_api.api_sync_station, station_id=sid, columns=cols, rows=rows)
+    options = {"index_type": "custom", "custom_index": {"column": "RANGE", "aggregation": "mean", "season": "JJA"}}
+    result = call(worker_api.api_index_and_trends, station_id="a-derived", **options)
+    assert result["index"]["unit"] == "Δ°F"
+    assert result["trends"]["stats"]["n"] == 40
+    cycles = call(worker_api.api_cycles, station_id="a-derived", series="values", **options)
+    assert cycles["series"]["values"] == result["index"]["values"]
+    assert cycles["mesa"] and cycles["wavelet"]
+    cmp = call(worker_api.api_compare_all, station_ids=["a-derived", "b-derived"], **options)
+    assert not cmp["errors"] and len(cmp["rows"]) == 2
+    assert cmp["series"]["b-derived"]["custom"]["values"] == result["index"]["values"]
+    call(worker_api.api_sync_station, station_id="b-derived", columns=cols[:1],
+         rows=[{"DATE": row["DATE"]} for row in rows])
+    after = call(worker_api.api_compare_all, station_ids=["a-derived", "b-derived"], **options)
+    assert len(after["rows"]) == 1 and after["errors"][0]["station_id"] == "b-derived"

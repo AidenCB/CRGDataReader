@@ -25,7 +25,7 @@ import numpy as np
 from ._util import DailyCalendar, jsonable
 from .indices import ANNUAL_VARIABLES, compute_annual_index, compute_annual_variable
 from .noaa import parse_delimited_text
-from .quality import compute_coverage, homogeneity_check
+from .quality import BREAK_YEAR_TOLERANCE, compute_coverage, homogeneity_check
 from .spectral import compute_mesa
 from .trends import analyze_trends
 from .wavelet import compute_morlet_cwt
@@ -156,7 +156,7 @@ def _stations_list(p: Dict[str, Any], key: str, id_key: str) -> List[Dict[str, A
 
 
 _INDEX_KEYS = ("year_start", "year_end", "threshold", "display_units", "min_valid_fraction", "window_days",
-               "value_column")
+               "value_column", "custom_index")
 
 
 def _index_for(st: Dict[str, Any], p: Dict[str, Any], index_type: Optional[str] = None) -> Dict[str, Any]:
@@ -175,17 +175,37 @@ def _index_for(st: Dict[str, Any], p: Dict[str, Any], index_type: Optional[str] 
     )
 
 
-def _median_reference(indices: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Year-by-year median of several stations' annual index values."""
-    by_year: Dict[int, List[float]] = {}
+def _median_reference(target: Dict[str, Any], indices: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Align each neighbour to the target over their own valid overlap.
+
+    The tested difference is the median of centred pairwise differences.
+    Centring each station on its own *raw* mean instead would still introduce
+    steps when records of different lengths share a warming trend.
+    """
+    observed = {int(y): float(v) for y, v in zip(target["years"], target["values"])
+                if v is not None and np.isfinite(v)}
+    pairs = []
     for idx in indices:
-        for y, v in zip(idx["years"], idx["values"]):
-            if v is not None:
-                by_year.setdefault(int(y), []).append(float(v))
-    if not by_year:
+        differences = {int(y): observed[int(y)] - float(v) for y, v in zip(idx["years"], idx["values"])
+                       if int(y) in observed and v is not None and np.isfinite(v)}
+        if len(differences) >= 3:
+            pairs.append(differences)
+    if not pairs:
         return None
+    # A shared calibration period prevents a real target step from being
+    # absorbed into different offsets for early and late neighbours. If the
+    # network has no such decade, each pair uses its own overlap.
+    shared = set(observed).intersection(*pairs)
+    by_year: Dict[int, List[float]] = {}
+    for differences in pairs:
+        calibration = shared if len(shared) >= 10 else differences
+        offset = float(np.median([differences[y] for y in calibration]))
+        for y, difference in differences.items():
+            # Match the precision of the annual series so round-off in a
+            # constant offset cannot become a rank change in a flat record.
+            by_year.setdefault(y, []).append(round(difference - offset, 10))
     years = sorted(by_year)
-    return {"years": years, "values": [float(np.median(by_year[y])) for y in years],
+    return {"years": years, "values": [observed[y] - float(np.median(by_year[y])) for y in years],
             "station_count": [len(by_year[y]) for y in years]}
 
 
@@ -212,10 +232,6 @@ def _annual_variable(st: Dict[str, Any], variable: str, p: Dict[str, Any]) -> Di
     return res
 
 
-#: A pairwise break supports the reference-based break if within this many years.
-_PAIRWISE_YEAR_TOLERANCE = 5
-
-
 def _attribute_pairwise(hom: Dict[str, Any], series: Dict[str, Any], ref_idx: List[Dict[str, Any]],
                         ref_ids: List[Any]) -> None:
     """Confirm a relative break with one-to-one comparisons (in place).
@@ -225,12 +241,14 @@ def _attribute_pairwise(hom: Dict[str, Any], series: Dict[str, Any], ref_idx: Li
     every other station appears to shift the opposite way. As in pairwise
     homogenisation, the target is tested against each reference separately;
     a break is attributed to the target only when a majority of the pairs
-    show it (within ``_PAIRWISE_YEAR_TOLERANCE`` years). Otherwise
+    show it (within ``BREAK_YEAR_TOLERANCE`` years). Otherwise
     ``shift_detected`` is cleared and ``attributed_to_reference`` is set.
     """
     pairs = []
     for rid, r in zip(ref_ids, ref_idx):
         ph = homogeneity_check(series["years"], series["values"], {"years": r["years"], "values": r["values"]})
+        if ph["mode"] != "relative" or ph["n"] < 10:
+            continue
         pairs.append({"reference_id": rid, "shift_detected": bool(ph["shift_detected"]),
                       "break_year": ph["break_year"], "delta": ph["delta"],
                       "pettitt_p": ph["pettitt_p"], "snht_t0": ph["snht_t0"]})
@@ -238,14 +256,14 @@ def _attribute_pairwise(hom: Dict[str, Any], series: Dict[str, Any], ref_idx: Li
     confirmations = sum(
         1 for q in pairs
         if q["shift_detected"] and by is not None and q["break_year"] is not None
-        and abs(q["break_year"] - by) <= _PAIRWISE_YEAR_TOLERANCE
+        and abs(q["break_year"] - by) <= BREAK_YEAR_TOLERANCE
     )
     needed = len(pairs) // 2 + 1
     hom["pairwise"] = pairs
     hom["pairwise_confirmations"] = confirmations
     hom["pairwise_required"] = needed
     hom["attributed_to_reference"] = False
-    if hom["shift_detected"] and confirmations < needed:
+    if pairs and hom["shift_detected"] and confirmations < needed:
         hom["shift_detected"] = False
         hom["attributed_to_reference"] = True
         hom["note"] = ("A step appears against the regional reference, but one-to-one comparisons with the "
@@ -281,11 +299,17 @@ def _variable_homogeneity(st: Dict[str, Any], variable: Optional[str], p: Dict[s
                 ref_ids.append(r.get("id"))
             except (ValueError, KeyError):
                 continue
-    ref = _median_reference(ref_idx) if ref_idx else None
+    observed = {y for y, v in zip(series["years"], series["values"]) if v is not None}
+    usable = [(r, rid) for r, rid in zip(ref_idx, ref_ids)
+              if sum(y in observed and v is not None for y, v in zip(r["years"], r["values"])) >= 3]
+    ref_idx = [r for r, _ in usable]
+    ref_ids = [rid for _, rid in usable]
+    ref = _median_reference(series, ref_idx) if ref_idx else None
     hom = homogeneity_check(series["years"], series["values"], ref)
     hom["variable"] = series["variable"]
     hom["unit"] = series["unit"]
     hom["reference_count"] = len(ref_idx)
+    hom["reference_ids"] = ref_ids
     if hom["mode"] == "relative" and len(ref_idx) >= 2:
         _attribute_pairwise(hom, series, ref_idx, ref_ids)
     out_series = {k: series[k] for k in ("variable", "label", "aggregate", "unit", "years", "values")}
@@ -382,7 +406,7 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
     elif h:
         idx = _index_for(st, p)
         refs = [r for r in _stations_list(p, "reference_stations", "reference_station_ids") if r.get("id") != st.get("id")]
-        ref = _median_reference([_index_for(r, p, idx["index_type"]) for r in refs]) if refs else None
+        ref = _median_reference(idx, [_index_for(r, p, idx["index_type"]) for r in refs]) if refs else None
         out["homogeneity"] = homogeneity_check(idx["years"], idx["values"], ref)
 
     hv = p.get("homogeneity_variables")
@@ -407,14 +431,14 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
 @_endpoint
 def api_index_and_trends(p: Dict[str, Any]) -> Dict[str, Any]:
     """Annual index -> trends (+ homogeneity). Payload: ``{station|station_id,
-    index_type, year_start?, year_end?, threshold?, display_units?,
+    index_type, year_start?, year_end?, threshold?, custom_index?, display_units?,
     min_valid_fraction?, window_days?, gaussian_window?, gaussian_sigma?,
     reference_station_ids?}``."""
     st = _station(p)
     idx = _index_for(st, p)
     trends = analyze_trends(idx["years"], idx["values"], **_trend_kwargs(p))
     refs = [r for r in _stations_list(p, "reference_stations", "reference_station_ids") if r.get("id") != st.get("id")]
-    ref = _median_reference([_index_for(r, p, idx["index_type"]) for r in refs]) if refs else None
+    ref = _median_reference(idx, [_index_for(r, p, idx["index_type"]) for r in refs]) if refs else None
     homog = homogeneity_check(idx["years"], idx["values"], ref)
     return {"station_id": st.get("id"), "station_name": st.get("name"), "index": idx, "trends": trends,
             "homogeneity": homog, "reference": ref}
@@ -480,7 +504,7 @@ def api_compare_all(p: Dict[str, Any]) -> Dict[str, Any]:
             idx = computed[sid]
             tr = analyze_trends(idx["years"], idx["values"], **_trend_kwargs(p))
             others = [computed[o["id"]] for o in stations if o["id"] != sid and o["id"] in computed]
-            ref = _median_reference(others) if others else None
+            ref = _median_reference(idx, others) if others else None
             hom = homogeneity_check(idx["years"], idx["values"], ref)
             s = tr["stats"]
             lin = s.get("linear") or {}

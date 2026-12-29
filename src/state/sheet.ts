@@ -5,6 +5,7 @@
 // history is cheap even at 30,000+ rows.
 
 import type { PyColumn, PyStation, Repair } from '../types';
+import type { Formula } from './formulas';
 
 export type ColType = 'date' | 'decimal' | 'integer' | 'text';
 export type CellValue = string | number | null;
@@ -16,6 +17,7 @@ export interface SheetColumn {
   kind: string; // engine column kind at import (temperature, precipitation, year, ...)
   unit: string | null; // source units (never converted)
   decimals: number; // fewest decimals shown
+  formula?: Formula;
 }
 
 export interface SheetRow {
@@ -226,9 +228,10 @@ export function toEngineTable(snap: SheetSnapshot): { columns: PyColumn[]; rows:
     kind: engineKind(c),
     unit: c.unit,
     numeric: isNumericType(c.type) && c.kind !== 'year',
+    ...(c.formula ? { derived: true } : {}),
   }));
   const rows = snap.rows.map((r) => {
-    const o: Record<string, CellValue> = {};
+    const o: Record<string, CellValue> = Object.create(null);
     for (const c of cols) o[c.name] = r.c[c.key] ?? null;
     return o;
   });
@@ -254,8 +257,8 @@ export function dependentAnalyses(col: SheetColumn, kind: string): string[] {
   const n = col.name.toUpperCase();
   if (col.type === 'date' || n === 'DATE') return ['every daily analysis (coverage, all climate indices, cycles)'];
   if (kind === 'annual_series' && (n === 'YEAR' || col.kind === 'year')) return ['every analysis of this annual series'];
-  if (n === 'TMAX') return ['Hot Days', 'TMAX homogeneity'];
-  if (n === 'TMIN') return ['Cold Days', 'TMIN homogeneity'];
+  if (n === 'TMAX') return ['Hot Days', 'Cold Days', 'TMAX homogeneity'];
+  if (n === 'TMIN') return ['Warm Nights', 'Cold Nights', 'TMIN homogeneity'];
   if (n === 'PRCP') return ['Annual Precip', 'Heavy Rain', '5-Day Storm', 'PRCP homogeneity'];
   return [];
 }

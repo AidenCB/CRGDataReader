@@ -1,0 +1,207 @@
+import { useReducer } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QualityTab } from '../QualityTab';
+import { TrendsTab } from '../TrendsTab';
+import { CyclesTab } from '../CyclesTab';
+import { QualityContext, qualityRange, useQualityAll } from '../../state/quality';
+import { sheetFromStation } from '../../state/sheet';
+import { metaFromPy } from '../../state/stations';
+import { computeScope, INITIAL_STATE, reducer, StoreProvider, type AppState, type Settings } from '../../state/store';
+import { resetAnalysisCacheForTests } from '../../state/useAnalysis';
+import { climate } from '../../worker/climateClient';
+import type { PyStation } from '../../types';
+import { downloadText } from '../../lib/download';
+
+vi.mock('../PlotlyChart', () => ({
+  PlotlyChart: ({ data, ariaLabel }: { data: unknown; ariaLabel: string }) =>
+    <div role="img" aria-label={ariaLabel} data-traces={JSON.stringify(data)} />,
+}));
+vi.mock('../../lib/download', () => ({ downloadText: vi.fn() }));
+
+function daily(id: string, start: number, end: number): PyStation {
+  return {
+    id, name: id, stationCode: null, kind: 'noaa_daily', dateColumn: 'DATE', primaryColumn: null,
+    dateRange: { start: `${start}-01-01`, end: `${end}-12-31`, years: [start, end], count: 2 },
+    columns: [
+      { name: 'DATE', kind: 'date', unit: null },
+      ...['TMAX', 'TMIN', 'TAVG'].map((name) => ({ name, kind: 'temperature', unit: '°F' })),
+      { name: 'SNOW', kind: 'snow', unit: 'in' }, { name: 'SNWD', kind: 'snow', unit: 'in' },
+      { name: 'Range', kind: 'numeric', unit: 'Δ°F' }, { name: 'Notes', kind: 'text', unit: null },
+    ],
+    sourceUnits: { system: 'imperial' }, rows: [], repairs: [], cleanups: {}, warnings: [],
+  };
+}
+
+function Workspace({ initial }: { initial: AppState }) {
+  const [state, dispatch] = useReducer(reducer, initial);
+  const { tab } = state.settings;
+  const [first, last] = qualityRange(computeScope(state), tab);
+  const quality = useQualityAll(state.stations, first, last, state.settings.units, 'all');
+  return (
+    <StoreProvider state={state} dispatch={dispatch}>
+      <QualityContext.Provider value={quality}>
+        <button onClick={() => dispatch({ type: 'select', id: 'all' })}>Compare All</button>
+        {tab === 'quality' ? <QualityTab /> : tab === 'trends' ? <TrendsTab /> : <CyclesTab />}
+      </QualityContext.Provider>
+    </StoreProvider>
+  );
+}
+
+function show(settings: Partial<Settings>, stations = [daily('A', 1980, 2020), daily('B', 1990, 2015)]) {
+  const initial = reducer(INITIAL_STATE, {
+    type: 'restore', settings,
+    stations: stations.map((s) => metaFromPy(s, s.id, 'daily.csv')),
+    sheets: Object.fromEntries(stations.map((s) => [s.id, sheetFromStation(s)])),
+  });
+  render(<Workspace initial={initial} />);
+}
+
+function fixture(fn: string, p: Record<string, unknown>) {
+  const years = [1998, 1999, 2000, 2001, 2002];
+  const values = [10, 9, null, 6, 5];
+  const yearly = years.map((year) => ({ year, record_days: year === 1998 ? 0 : 365 }));
+  const variable = {
+    yearly, observed_days: 1095, record_days: 1460, overall_completeness: 75, valid_year_count: 2,
+    excluded_years: [1998, 1999, 2000].map((year) => ({ year, reason: 'no data' })),
+  };
+  const h = {
+    mode: 'relative', n: 12, shift_detected: p.year_start === 1980, break_year: 2001,
+    pettitt_significant: true, snht_significant: true, pettitt_break_year: 2001, snht_break_year: 2002,
+    years: [1998, 1999, 2001, 2002], values: [-2, -1, 1, 2], pre_mean: -1.5, post_mean: 1.5, delta: 3,
+    reference_ids: ['B'], unit: '°F',
+  };
+  if (fn === 'api_quality') return {
+    coverage: { min_valid_fraction: 0.8, variables: {
+      TMIN: variable, TMAX: { ...variable, valid_year_count: 4, excluded_years: [{ year: 1998, reason: 'outside record' }] },
+    } },
+    homogeneity_by_variable: {
+      TMIN: { homogeneity: h, series: { years, values, unit: '°F', variable: 'TMIN', label: 'Annual mean TMIN', aggregate: 'mean' } },
+      TMAX: { homogeneity: h },
+    },
+  };
+  if (fn === 'api_compare_all') return {
+    rows: [{ station_id: 'A', index_type: (p.index_types as string[])[0], label: 'Compared', n: 12, slope_per_decade: 2, unit: 'days' }],
+    errors: [],
+  };
+  if (fn === 'api_cycles') return { series: { years, values }, errors: {} };
+  return {
+    index: { label: 'Annual mean of Range', excluded_years: [], notes: [], variable: 'Range', cutoff_value: null },
+    trends: {
+      years, values, residuals: values, trend_line: values, gaussian_smooth: values,
+      stats: {
+        n: 4, significance: '**',
+        linear: { slope_per_decade: 2, slope_per_year: 0.2, p_value: 0.01, p_value_adjusted: 0.02 },
+        mann_kendall: { p_value: 0.03, p_value_modified: 0.09, tau: 0.5, sen_slope_per_decade: 1 },
+      },
+    },
+  };
+}
+
+function payloads(fn: string) {
+  return vi.mocked(climate.call).mock.calls.filter(([name]) => name === fn).map(([, payload]) => payload);
+}
+
+const select = (name: string, value: string) =>
+  fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } });
+
+beforeEach(() => {
+  let id = 0;
+  vi.spyOn(climate, 'call').mockImplementation((fn, p, scope = '') =>
+    ({ scope, id: ++id, promise: Promise.resolve(fixture(fn, p as Record<string, unknown>)) }));
+});
+
+afterEach(() => {
+  cleanup();
+  resetAnalysisCacheForTests();
+  vi.restoreAllMocks();
+});
+
+describe('data quality', () => {
+  it('excludes years outside the record and plots tested differences and means, with a raw toggle', async () => {
+    show({ tab: 'quality' });
+    const table = await screen.findByRole('table', { name: 'Variable coverage' });
+    const rows = within(table).getAllByRole('row');
+    expect(rows[1].textContent).toContain('4 of 4None');
+    expect(rows[2].textContent).toContain('75.0%2 of 41999–2000');
+    expect(table.textContent).not.toContain('1998');
+    expect(screen.getByText('inhomogeneous')).toBeTruthy();
+    const traces = () => JSON.parse(screen.getByRole('img').dataset.traces!);
+    expect(traces()[0].y).toEqual([-2, -1, null, 1, 2]);
+    expect(traces()[1].y).toEqual([-1.5, -1.5, 1.5, 1.5]);
+    expect(screen.getByRole('note').textContent).toContain('+3.0°F relative');
+    fireEvent.click(screen.getByRole('button', { name: 'Raw station' }));
+    expect(traces()[0].y).toEqual([10, 9, null, 6, 5]);
+    expect(traces()[1].name).toBe('Mean');
+    fireEvent.click(screen.getByRole('button', { name: 'Tested difference' }));
+    expect(traces()[0].y[0]).toBe(-2);
+  });
+});
+
+describe('daily analysis views', () => {
+  it('keeps one temperature tab and passes independent thresholds, with modified p alongside raw significance', async () => {
+    show({ tab: 'trends' });
+    expect(screen.getAllByRole('tab')).toHaveLength(5);
+    expect(screen.getByRole('tab', { name: 'Temperature Extremes' }).getAttribute('aria-selected')).toBe('true');
+    await screen.findByText(/modified p = 0.09/);
+    expect(screen.getByText(/Both tests find this trend statistically significant/)).toBeTruthy();
+    for (const [index, expression, threshold] of [
+      ['warm_nights', 'TMIN >', 95], ['cold_days', 'TMAX <', 5], ['cold', 'TMIN <', 5], ['hot', 'TMAX >', 95],
+    ] as const) {
+      select('Temperature extreme', index);
+      expect(screen.getByText(expression)).toBeTruthy();
+      await waitFor(() => expect(payloads('api_index_and_trends')).toContainEqual(expect.objectContaining({ index_type: index, threshold })));
+    }
+    const input = screen.getByLabelText('Hot Days percentile');
+    fireEvent.change(input, { target: { value: '97' } });
+    fireEvent.blur(input);
+    expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ index_type: 'hot', threshold: 97 });
+    select('Temperature extreme', 'cold');
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
+    expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'cold', threshold: 5 });
+    expect(screen.getByRole('option', { name: 'Cold Nights (<5th)' })).toBeTruthy();
+    select('Index', 'warm_nights');
+    await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'warm_nights', threshold: 95 }));
+  });
+
+  it('uses the common period for comparison checks and exports, including the four-extreme overlay', async () => {
+    show({ tab: 'trends', selected: 'all' });
+    await screen.findByText('No shift detected');
+    const range = { year_start: 1990, year_end: 2015 };
+    expect(payloads('api_quality')).toHaveLength(2);
+    for (const p of payloads('api_quality')) expect(p).toMatchObject(range);
+    fireEvent.click(screen.getByLabelText('Show all four extremes'));
+    await waitFor(() => expect(screen.getAllByText('No shift detected')).toHaveLength(4));
+    expect(payloads('api_compare_all')).toHaveLength(4);
+    for (const p of payloads('api_compare_all')) expect(p).toMatchObject(range);
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    expect(vi.mocked(downloadText).mock.calls.at(-1)?.[1]).toContain('No shift detected');
+  });
+
+  it('routes custom definitions across Trends, Compare All and Cycles and invalidates old scopes', async () => {
+    show({ tab: 'trends', index: 'custom' });
+    expect(payloads('api_index_and_trends')).toHaveLength(0);
+    expect(screen.queryByRole('option', { name: 'Notes' })).toBeNull();
+    select('Column', 'Range');
+    select('Calculation', 'max_consecutive_below');
+    select('Threshold', 'percentile');
+    select('Season', 'DJF');
+    const threshold = screen.getByLabelText('Custom percentile');
+    fireEvent.change(threshold, { target: { value: '7' } });
+    fireEvent.blur(threshold);
+    const spec = { column: 'Range', aggregation: 'max_consecutive_below', season: 'DJF', threshold: { mode: 'percentile', value: 7 } };
+    await waitFor(() => expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ index_type: 'custom', custom_index: spec }));
+    fireEvent.click(screen.getByText('Open in Cycles (detrended)'));
+    expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'custom', custom_index: spec });
+    fireEvent.click(screen.getByText('Compare All'));
+    await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ custom_index: spec, year_start: 1990, year_end: 2015 }));
+    cleanup();
+    show({ tab: 'trends', index: 'custom', selected: 'all' });
+    select('Column', 'TAVG');
+    select('Calculation', 'heating_degree_days');
+    expect(payloads('api_compare_all').at(-1)).toMatchObject({
+      index_types: ['custom'], custom_index: { column: 'TAVG', aggregation: 'heating_degree_days', threshold: { value: 65, unit: '°F' } },
+    });
+    await screen.findByText('Not tested');
+  });
+});

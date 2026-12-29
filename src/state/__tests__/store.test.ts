@@ -125,3 +125,35 @@ describe('store reducer & scope computation', () => {
     expect(state.stations).toHaveLength(0);
   });
 });
+
+describe('saved workspace compatibility', () => {
+  it('merges every nested option and keeps legacy cold mapped to cold nights', () => {
+    const { settings } = reducer(INITIAL_STATE, {
+      type: 'restore', stations: [], sheets: {},
+      settings: {
+        index: 'cold',
+        thresholds: { cold: 9, heavy: { value: 2 } },
+        customIndex: { season: 'JJA', base: { value: 70 } },
+        layers: { annual: false },
+        cycles: { series: 'values' },
+      },
+    });
+    expect(settings.index).toBe('cold');
+    expect(settings.lastExtreme).toBe('cold');
+    expect(settings.thresholds).toEqual({
+      hot: 95, warm_nights: 95, cold_days: 5, cold: 9, heavy: { value: 2, unit: 'in' }, storm5: { value: 3, unit: 'in' },
+    });
+    expect(settings.layers).toEqual({ annual: false, gauss: true, trend: true, resid: false });
+    expect(settings.cycles).toEqual({ index: 'hot', series: 'values', arOrder: null, criterion: 'fpe' });
+    expect(settings.customIndex).toMatchObject({ season: 'JJA', aggregation: 'mean', base: { value: 70, unit: '°F' } });
+    expect(INITIAL_STATE.settings.thresholds.heavy.value).toBe(1);
+  });
+
+  it('restores all defaults when settings are absent and remembers the last extreme', () => {
+    let state = reducer(INITIAL_STATE, { type: 'restore', stations: [], sheets: {}, settings: null });
+    expect(state.settings).toEqual(INITIAL_STATE.settings);
+    state = reducer(state, { type: 'settings', patch: { index: 'warm_nights' } });
+    state = reducer(state, { type: 'settings', patch: { index: 'prcp' } });
+    expect(state.settings.lastExtreme).toBe('warm_nights');
+  });
+});

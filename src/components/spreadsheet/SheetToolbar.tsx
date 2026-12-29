@@ -15,6 +15,9 @@ interface SheetToolbarProps {
   activeAddr: string;
   barValue: string;
   barDisabled: boolean;
+  barReadOnly: boolean;
+  addingColumn: boolean;
+  onToggleColumn: () => void;
   onFindChange: (value: string) => void;
   onFindNext: (back: boolean) => void;
   onFilterChange: (filter: Filter) => void;
@@ -92,6 +95,9 @@ export function SheetToolbar(p: SheetToolbarProps) {
           <button type="button" className="btn-outline" onClick={p.onInsertRow}>
             + Row
           </button>
+          <button type="button" className="btn-outline" aria-expanded={p.addingColumn} onClick={p.onToggleColumn}>
+            + Derived column
+          </button>
           <button type="button" className="btn-outline" disabled={!p.canUndo} onClick={p.onUndo} title="Undo (Ctrl/Cmd+Z)">
             Undo
           </button>
@@ -112,23 +118,6 @@ export function SheetToolbar(p: SheetToolbarProps) {
         </div>
       </div>
 
-      {p.deleteCount > 0 && (
-        <div className="sel-banner">
-          <span>
-            {fmtInt(p.deleteCount)} row{p.deleteCount === 1 ? '' : 's'} selected
-            {p.hiddenDeleteCount > 0 && <span className="amber-text"> · {fmtInt(p.hiddenDeleteCount)} hidden by the current filter</span>}
-          </span>
-          <span className="btn-group">
-            <button type="button" className="btn-outline sm" onClick={p.onDeleteRows}>
-              Delete rows
-            </button>
-            <button type="button" className="btn-outline sm" onClick={p.onClearRowSelection}>
-              Clear
-            </button>
-          </span>
-        </div>
-      )}
-
       <div className="formula-bar">
         <div className="cell-addr" aria-label="Active cell">
           {p.activeAddr}
@@ -139,7 +128,8 @@ export function SheetToolbar(p: SheetToolbarProps) {
           aria-label="Active cell value"
           value={p.barValue}
           disabled={p.barDisabled}
-          onFocus={p.onBarFocus}
+          readOnly={p.barReadOnly}
+          onFocus={p.barReadOnly ? undefined : p.onBarFocus}
           onChange={(e) => p.onBarChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -151,6 +141,23 @@ export function SheetToolbar(p: SheetToolbarProps) {
           }}
           onBlur={p.onBarBlur}
         />
+        {/* Inside this row so that selecting rows never moves the grid under the pointer. */}
+        {p.deleteCount > 0 && (
+          <div className="sel-banner">
+            <span>
+              {fmtInt(p.deleteCount)} row{p.deleteCount === 1 ? '' : 's'} selected
+              {p.hiddenDeleteCount > 0 && <span className="amber-text"> · {fmtInt(p.hiddenDeleteCount)} hidden by the current filter</span>}
+            </span>
+            <span className="btn-group">
+              <button type="button" className="btn-outline sm" onClick={p.onDeleteRows}>
+                Delete rows
+              </button>
+              <button type="button" className="btn-outline sm" onClick={p.onClearRowSelection}>
+                Clear
+              </button>
+            </span>
+          </div>
+        )}
       </div>
     </>
   );

@@ -458,30 +458,6 @@ details.plain-details[open] > summary::before { content: "▾"; }
 .import-notes { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
 .note-list { margin: 2px 0 8px; padding-left: 18px; font-size: 12px; color: var(--muted); }
 
-/* ---------- Coverage ---------- */
-.cov-grid { display: flex; flex-direction: column; gap: 7px; margin-bottom: 6px; }
-.cov-row {
-  display: grid;
-  grid-template-columns: 52px 1fr 56px;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.cov-var { font-weight: 700; color: var(--ink); }
-.cov-track { height: 10px; background: #F4ECEC; border: 1px solid #E3D6D7; position: relative; overflow: hidden; }
-.cov-track svg { display: block; width: 100%; height: 100%; }
-.cov-pct { text-align: right; color: var(--muted); font-weight: 600; }
-.cov-axis {
-  display: flex;
-  justify-content: space-between;
-  margin-left: 62px;
-  margin-right: 66px;
-  font-size: 10.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---------- Tables ---------- */
 table.cmp-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; margin-top: 10px; }
 table.cmp-table th { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--muted); }
@@ -489,6 +465,12 @@ table.cmp-table td { padding: 8px; border-bottom: 1px solid var(--rule); }
 table.cmp-table tr:last-child td { border-bottom: none; }
 table.cmp-table td.num, table.cmp-table th.num { text-align: right; }
 .table-scroll { overflow-x: auto; }
+table.coverage-table { margin-top: 0; font-size: 13px; }
+table.coverage-table th[scope="row"] { font-size: inherit; color: var(--ink); border-color: var(--rule); }
+table.coverage-table tr:last-child th[scope="row"] { border-bottom: none; }
+table.coverage-table .num { white-space: nowrap; }
+table.coverage-table :is(td, th):last-child { width: 43%; padding-left: 24px; }
+.chart-series { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0 4px; }
 
 /* ---------- Trends ---------- */
 .index-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--rule); margin-bottom: 12px; flex-wrap: wrap; }
@@ -522,6 +504,16 @@ table.cmp-table td.num, table.cmp-table th.num { text-align: right; }
   text-align: center;
 }
 .thresh-label { color: var(--muted); font-weight: 600; }
+.percentile-input { display: inline-flex; align-items: baseline; gap: 2px; }
+.custom-builder { background: var(--paper); border-left: 3px solid var(--maroon); padding: 10px 12px; margin-bottom: 12px; }
+.index-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; margin-bottom: 6px; }
+.index-fields label { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--muted); min-width: 0; }
+.index-fields :is(input, select) { color: var(--ink); min-width: 0; max-width: 100%; height: 29px; }
+.index-fields input { padding: 4px 7px; font-variant-numeric: tabular-nums; }
+.index-fields input[type="number"] { width: 100px; }
+.expression-field { flex: 1 1 220px; }
+.expression-field input { font-family: ui-monospace, monospace; }
+input[aria-invalid="true"] { border-color: var(--red); }
 .layer-checks { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; }
 .layer-checks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--ink); }
 .swatch { width: 12px; height: 0; display: inline-block; border-top-width: 2.5px; border-top-style: solid; }
@@ -586,22 +578,22 @@ table.cmp-table td.num, table.cmp-table th.num { text-align: right; }
   transform: rotate(-45deg);
 }
 
+/* Sits in the value bar and must stay within its height. */
 .sel-banner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   background: var(--paper);
-  border: 1px solid var(--border);
-  border-bottom: none;
-  padding: 5px 10px;
-  font-size: 12px;
+  border-left: 1px solid var(--grid);
+  padding: 0 4px 0 10px;
   font-weight: 600;
-  flex-wrap: wrap;
+  white-space: nowrap;
 }
+.sel-banner .btn-outline { padding: 2px 8px; }
 
 .formula-bar {
   display: flex;
+  min-height: 30px;
   align-items: stretch;
   border: 1px solid var(--grid);
   border-bottom: none;

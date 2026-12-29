@@ -106,7 +106,7 @@ describe('sheet model', () => {
   it('identifies dependent climate analyses for key columns', () => {
     const doc = sheetFromStation(samplePyStation());
     expect(dependentAnalyses(doc.current.columns[0], 'noaa_daily').length).toBeGreaterThan(0);
-    expect(dependentAnalyses(doc.current.columns[1], 'noaa_daily')).toEqual(['Hot Days', 'TMAX homogeneity']);
+    expect(dependentAnalyses(doc.current.columns[1], 'noaa_daily')).toEqual(['Hot Days', 'Cold Days', 'TMAX homogeneity']);
     expect(dependentAnalyses(doc.current.columns[2], 'noaa_daily')).toContain('5-Day Storm');
     expect(dependentAnalyses(doc.current.columns[3], 'noaa_daily')).toEqual([]);
   });

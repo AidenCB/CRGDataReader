@@ -1,7 +1,7 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
-import { fmtPct, fmtSigned, fmtNum, autoDigits, partialYearNotes, pText } from '../lib/format';
+import { fmtPct, fmtSigned, fmtNum, autoDigits, partialYearNotes, pText, yearRanges, fmtInt } from '../lib/format';
 import { HOMOG_VARIABLES, useQuality } from '../state/quality';
 import { useScope, useStore, type StationMeta } from '../state/store';
 import { isSheetEdited } from '../state/sheet';
@@ -19,32 +19,51 @@ function repairSummary(st: StationMeta, coverage: Coverage | null | undefined): 
   return parts.length ? parts.join(' · ') : 'No repairs';
 }
 
-function CoverageBar({ v }: { v: CoverageVariable }) {
-  const n = v.yearly.length;
-  // Merge nearly complete years into continuous fill; incomplete years show as light gaps.
-  const rects: { x: number; w: number }[] = [];
-  v.yearly.forEach((y, i) => {
-    const f = Math.min(1, y.observed / y.expected);
-    if (f <= 0) return;
-    const w = f >= 0.97 ? 1 : f;
-    const last = rects[rects.length - 1];
-    if (last && Math.abs(last.x + last.w - i) < 1e-9 && w === 1) last.w += 1;
-    else rects.push({ x: i, w });
-  });
-  return (
-    <svg viewBox={`0 0 ${Math.max(n, 1)} 1`} preserveAspectRatio="none" aria-hidden="true">
-      {rects.map((r, i) => (
-        <rect key={i} x={r.x} y={0} width={r.w} height={1} fill="#7B676A" shapeRendering="crispEdges" />
-      ))}
-    </svg>
-  );
+function completeness(v?: CoverageVariable): string {
+  if (!v?.record_days) return '—';
+  if (v.observed_days < v.record_days && v.overall_completeness >= 99.95) return '>99.9%';
+  return fmtPct(v.overall_completeness);
 }
 
-function axisTicks(y0: number, y1: number): number[] {
-  if (y1 <= y0) return [y0];
-  const out: number[] = [];
-  for (let i = 0; i <= 4; i++) out.push(Math.round(y0 + ((y1 - y0) * i) / 4));
-  return [...new Set(out)];
+function CoverageTable({ coverage, variables }: { coverage: Coverage; variables: string[] }) {
+  const record = coverage.variables[variables[0]].yearly.filter((y) => y.record_days > 0);
+  if (!record.length) return <p className="info-note">This station has no record in the selected years.</p>;
+  const first = record[0].year;
+  const last = record[record.length - 1].year;
+  return (
+    <>
+      <div className="table-scroll">
+        <table className="cmp-table coverage-table" aria-label="Variable coverage">
+          <thead>
+            <tr>
+              <th scope="col">Variable</th>
+              <th scope="col" className="num">Completeness</th>
+              <th scope="col" className="num">Valid years</th>
+              <th scope="col">Excluded years</th>
+            </tr>
+          </thead>
+          <tbody>
+            {variables.map((name) => {
+              const v = coverage.variables[name];
+              const excluded = v.excluded_years.map((e) => e.year).filter((y) => y >= first && y <= last);
+              return (
+                <tr key={name}>
+                  <th scope="row">{name}</th>
+                  <td className="num" title={`${fmtInt(v.observed_days)} of ${fmtInt(v.record_days)} days observed`}>{completeness(v)}</td>
+                  <td className="num">{v.valid_year_count} of {record.length}</td>
+                  <td className={excluded.length ? undefined : 'muted'}>{yearRanges(excluded)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="sec-note">
+        Completeness counts observed days within this station’s record in {first}–{last}.
+        A valid year needs observations on at least {fmtPct(coverage.min_valid_fraction * 100, 0)} of all calendar days.
+      </p>
+    </>
+  );
 }
 
 function unitLabel(series: AnnualSeries): string {
@@ -53,16 +72,22 @@ function unitLabel(series: AnnualSeries): string {
 }
 
 function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: AnnualSeries; hom: Homogeneity; yearStart: number; yearEnd: number; stale: boolean }) {
+  const [showRaw, setShowRaw] = useState(false);
+  const relative = hom.mode === 'relative';
+  const difference = relative && !showRaw;
+  const label = difference ? `${series.variable} minus aligned reference` : series.label;
   const { data, layout } = useMemo(() => {
     const xs = series.years;
-    const ys = series.values;
+    // The tests omit missing years. Restore the gaps on the plotted calendar.
+    const tested = new Map(hom.years.map((y, i) => [y, hom.values[i]]));
+    const ys = difference ? xs.map((y) => tested.get(y) ?? null) : series.values;
     const traces: PlotData[] = [
       {
         type: 'scatter',
         mode: 'lines+markers',
         x: xs,
         y: ys,
-        name: series.label,
+        name: label,
         line: { color: C.maroon, width: 1.5 },
         marker: { color: C.maroon, size: 5, symbol: 'square' },
         connectgaps: false,
@@ -74,13 +99,14 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
       const v = arr.filter((x): x is number => x !== null);
       return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
     };
-    const first = xs[0] ?? yearStart;
-    const last = xs[xs.length - 1] ?? yearEnd;
-    if (hom.shift_detected && hom.break_year !== null) {
+    const extent = difference ? hom.years : xs;
+    const first = extent[0] ?? yearStart;
+    const last = extent[extent.length - 1] ?? yearEnd;
+    if ((!relative || difference) && hom.shift_detected && hom.break_year !== null) {
       const b = hom.break_year;
-      const pre = mean(ys.filter((_, i) => xs[i] < b));
-      const post = mean(ys.filter((_, i) => xs[i] >= b));
-      if (pre !== null && post !== null) {
+      const pre = hom.pre_mean;
+      const post = hom.post_mean;
+      if (pre != null && post != null) {
         traces.push({
           type: 'scatter',
           mode: 'lines',
@@ -111,15 +137,28 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
       layout: baseLayout({
         margin: { l: 58, r: 14, t: 8, b: 34 },
         xaxis: axis({ range: [yearStart - 0.5, yearEnd + 0.5], dtick: yearEnd - yearStart > 40 ? 10 : 5 }),
-        yaxis: axis({ title: axisTitle(unitLabel(series)) }),
+        yaxis: axis({ title: axisTitle(difference ? `Difference (${unitLabel(series)})` : unitLabel(series)) }),
         shapes,
       }),
     };
-  }, [series, hom, yearStart, yearEnd]);
+  }, [series, hom, yearStart, yearEnd, difference, relative, label]);
   return (
-    <div className={`chart-slot${stale ? ' is-stale' : ''}`}>
-      <PlotlyChart data={data} layout={layout} height={210} ariaLabel={`${series.label} by year with step-change test`} />
-    </div>
+    <>
+      {relative && (
+        <div className="chart-series">
+          <div className="seg-filter" role="group" aria-label="Homogeneity chart series">
+            <button type="button" aria-pressed={difference} onClick={() => setShowRaw(false)}>Tested difference</button>
+            <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
+          </div>
+          <span className="sec-note">
+            {difference ? 'Station minus the aligned regional reference' : 'Raw station values for context. The tests use the difference.'}
+          </span>
+        </div>
+      )}
+      <div className={`chart-slot${stale ? ' is-stale' : ''}`}>
+        <PlotlyChart data={data} layout={layout} height={210} ariaLabel={`${label} by year`} />
+      </div>
+    </>
   );
 }
 
@@ -138,7 +177,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
   let cite = '';
   if (entry?.error || !hom || !series) {
     lead = <p className="stat-lead">{entry?.error ?? 'Homogeneity could not be tested for this variable.'}</p>;
-  } else if (hom.n < 10 || hom.break_year === null) {
+  } else if (hom.n < 10) {
     lead = <p className="stat-lead">{hom.note}</p>;
   } else {
     const unit = hom.unit ? (hom.unit.startsWith('°') ? hom.unit : ` ${hom.unit}`) : '';
@@ -148,8 +187,12 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
       hom.mode === 'relative' && hom.pairwise?.length && hom.shift_detected
         ? ` · confirmed against ${hom.pairwise_confirmations} of ${hom.pairwise.length} stations`
         : '';
-    cite = `Pettitt ${pText(hom.pettitt_p)} (break ${hom.break_year}) · SNHT T₀ = ${fmtNum(hom.snht_t0, 1)} (critical ${fmtNum(hom.snht_critical, 1)})${pairwise}`;
-    if (hom.shift_detected) {
+    const petYear = hom.pettitt_significant ? ` (break ${hom.pettitt_break_year})` : '';
+    const snhtYear = hom.snht_significant ? `, break ${hom.snht_break_year}` : '';
+    cite = `Pettitt ${pText(hom.pettitt_p)}${petYear} · SNHT T₀ = ${fmtNum(hom.snht_t0, 1)} (critical ${fmtNum(hom.snht_critical, 1)}${snhtYear})${pairwise}`;
+    if (hom.break_year_disagreement) {
+      lead = <p className="stat-lead">{hom.note}</p>;
+    } else if (hom.shift_detected) {
       lead = (
         <div className="stat-lead warn-accent" role="note">
           Possible abrupt shift beginning {hom.break_year} in {label} ({delta}
@@ -181,7 +224,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
     }
   }
 
-  const refNames = state.stations.filter((s) => s.id !== st.id && s.kind !== 'annual_series').map((s) => stationNames.get(s.id));
+  const refNames = (hom?.reference_ids ?? []).map((id) => stationNames.get(id) ?? id);
 
   return (
     <>
@@ -190,7 +233,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span className="sec-note">
             {hom?.mode === 'relative'
-              ? `Relative test · reference: ${refNames.length === 1 ? refNames[0] : `median of ${refNames.join(', ')}`}`
+              ? `Relative test · ${refNames.join(', ')}`
               : 'Single-station test'}
           </span>
           {!annual && (
@@ -211,7 +254,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
         {lead}
         {cite && <p className="stat-cite">{cite}</p>}
       </div>
-      {hom && series && hom.n >= 3 && <HomogeneityChart series={series} hom={hom} yearStart={scope.yearStart} yearEnd={scope.yearEnd} stale={stale} />}
+      {hom && series && hom.n >= 3 && <HomogeneityChart key={`${st.id}:${varKey}`} series={series} hom={hom} yearStart={scope.yearStart} yearEnd={scope.yearEnd} stale={stale} />}
       {hom?.mode === 'single' && (
         <p className="sec-note" style={{ margin: '0 0 8px' }}>
           A genuine long-term trend can also look like a shift in a single-station test.
@@ -223,16 +266,17 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
         <div className="details-body">
           <p>
             A station record is <strong>homogeneous</strong> when its changes come only from weather and climate. Instrument swaps, station moves and
-            changes in observing time can add an abrupt, artificial step.
+            changes in observing time can add an abrupt, artificial step, making the station’s record <strong>inhomogeneous</strong>.
           </p>
           <p>
             <strong>Pettitt</strong> (rank-based) and <strong>SNHT</strong> (Standard Normal Homogeneity Test) each look for one abrupt step in the
-            annual series. A break is reported only when both agree at the 95% level.
+            annual series. Both tests must be significant at the 95% level and place the break within five years of each other.
           </p>
           <p>
-            With other stations loaded, the tests run on the difference from the median of the neighbours, so a shared regional trend is not
-            mistaken for a station change. Each break is then checked against every neighbour one-to-one, so a step at one neighbour is not blamed
-            on the others. Years with fewer than 80% valid days are left out.
+            With neighbouring stations, we subtract each neighbour’s annual value from the station’s value and remove the usual difference
+            over overlapping years. The tests use the median of these differences each year. This reduces the effect of shared trends and
+            changes in which neighbours have data. With multiple neighbours, we also check each pair for a matching break.
+            Years with fewer than 80% valid days are left out.
           </p>
         </div>
       </details>
@@ -264,7 +308,6 @@ function SingleStation({ st }: { st: StationMeta }) {
   const vars = cov
     ? [...COVERAGE_ORDER.filter((v) => cov.variables[v]), ...Object.keys(cov.variables).filter((v) => !COVERAGE_ORDER.includes(v))]
     : [];
-  const ticks = axisTicks(scope.yearStart, scope.yearEnd);
 
   return (
     <>
@@ -288,30 +331,10 @@ function SingleStation({ st }: { st: StationMeta }) {
             </h2>
             <span className="sec-note">{repairSummary(st, cov)}</span>
           </div>
-          {vars.length === 0 ? (
+          {!cov || vars.length === 0 ? (
             <p className="stat-lead">No numeric variables were found in this file.</p>
           ) : (
-            <>
-              <div className="cov-grid">
-                {vars.map((v) => (
-                  <div className="cov-row" key={v}>
-                    <span className="cov-var">{v}</span>
-                    <div className="cov-track" title={`${v}: ${fmtPct(cov!.variables[v].overall_completeness)} of days observed`}>
-                      <CoverageBar v={cov!.variables[v]} />
-                    </div>
-                    <span className="cov-pct">{fmtPct(cov!.variables[v].overall_completeness)}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="cov-axis" aria-hidden="true">
-                {ticks.map((t) => (
-                  <span key={t}>{t}</span>
-                ))}
-              </div>
-              <div className="inline-legend" style={{ marginTop: 6 }}>
-                Filled bar = observed days · Light break = missing days (years with fewer than 80% valid days are excluded from annual indices)
-              </div>
-            </>
+            <CoverageTable coverage={cov} variables={vars} />
           )}
           <hr className="section-rule" />
         </div>
@@ -356,9 +379,9 @@ function CompareTable() {
                     <strong>{s.name}</strong>
                   </td>
                   <td className="num">
-                    {s.kind === 'annual_series' ? '—' : `${fmtPct(v.TMAX?.overall_completeness)} / ${fmtPct(v.TMIN?.overall_completeness)}`}
+                    {s.kind === 'annual_series' ? '—' : `${completeness(v.TMAX)} / ${completeness(v.TMIN)}`}
                   </td>
-                  <td className="num">{s.kind === 'annual_series' ? '—' : fmtPct(v.PRCP?.overall_completeness)}</td>
+                  <td className="num">{s.kind === 'annual_series' ? '—' : completeness(v.PRCP)}</td>
                   <td>
                     {repairSummary(s, q?.coverage)}
                     {edited ? ' · manual edits' : ''}

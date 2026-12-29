@@ -31,6 +31,8 @@ from .indices import ANNUAL_VARIABLES
 __all__ = ["compute_coverage", "homogeneity_check", "pettitt_test", "snht_test", "snht_critical_value"]
 
 DEFAULT_MIN_VALID_FRACTION = 0.80
+# Compare calendar years, even when there are gaps in the tested series.
+BREAK_YEAR_TOLERANCE = 5
 
 # Columns that are never "variables" for coverage purposes.
 _NON_VARIABLES = {"DATE", "STATION", "NAME", "LATITUDE", "LONGITUDE", "ELEVATION", "YEAR"}
@@ -271,9 +273,9 @@ def homogeneity_check(
     -------
     dict
         ``shift_detected`` is ``True`` only when *both* Pettitt (``p < alpha``)
-        and SNHT (``T0 > critical``) flag a shift. ``break_year`` is the first
-        year of the new regime (from Pettitt, falling back to SNHT), with
-        ``pre_mean``/``post_mean``/``delta`` computed on the tested series.
+        and SNHT (``T0 > critical``) flag a shift within five years of each
+        other. Conflicting significant dates are reported separately, without
+        a combined break or delta. Means and deltas use the tested series.
     """
     yrs = np.array([int(round(float(y))) for y in years])
     tgt = np.array([np.nan if v is None else float(v) for v in values], dtype=float)
@@ -305,6 +307,9 @@ def homogeneity_check(
     snht = snht_test(tx)
     pet_sig = pet["p_value"] < alpha
     snht_sig = snht["T0"] > snht["critical"]
+    pet_year = int(ty[pet["index"]])
+    snht_year = int(ty[snht["index"]])
+    disagree = bool(pet_sig and snht_sig and abs(pet_year - snht_year) > BREAK_YEAR_TOLERANCE)
 
     idx = pet["index"] if pet_sig or not snht_sig else snht["index"]
     pre, post = tx[:idx], tx[idx:]
@@ -316,18 +321,22 @@ def homogeneity_check(
     else:
         note = ("Single-station test: a genuine long-term trend can also look like a shift. "
                 "Load other stations to enable a relative (reference-based) test.")
+    if disagree:
+        note = (f"Both tests are significant, but Pettitt places the break in {pet_year} and SNHT in "
+                f"{snht_year}. They differ by more than {BREAK_YEAR_TOLERANCE} years, so no single break is reported.")
 
     return {
         "mode": mode,
-        "shift_detected": bool(pet_sig and snht_sig),
+        "shift_detected": bool(pet_sig and snht_sig and not disagree),
         "pettitt_significant": bool(pet_sig),
         "snht_significant": bool(snht_sig),
-        "break_year": int(ty[idx]),
-        "pettitt_break_year": int(ty[pet["index"]]),
-        "snht_break_year": int(ty[snht["index"]]),
-        "pre_mean": clean_float(pre_mean),
-        "post_mean": clean_float(post_mean),
-        "delta": clean_float(post_mean - pre_mean),
+        "break_year_disagreement": disagree,
+        "break_year": None if disagree else int(ty[idx]),
+        "pettitt_break_year": pet_year,
+        "snht_break_year": snht_year,
+        "pre_mean": None if disagree else clean_float(pre_mean),
+        "post_mean": None if disagree else clean_float(post_mean),
+        "delta": None if disagree else clean_float(post_mean - pre_mean),
         "pettitt_k": pet["K"],
         "pettitt_p": clean_float(pet["p_value"], None),
         "snht_t0": clean_float(snht["T0"]),

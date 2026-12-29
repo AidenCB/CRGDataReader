@@ -237,7 +237,30 @@ async def test_text_from_files_is_capped_and_stripped(client, data):
 
 @pytest.mark.anyio
 async def test_real_process_over_stdio(data):
-    params = StdioServerParameters(command=sys.executable, args=["-m", "crg_climate_mcp.server", "--data-dir", str(data)])
+    # The SDK strips PYTHONPATH by default. Test the same checkout as the parent
+    # when running directly from source, including in a linked worktree.
+    params = StdioServerParameters(command=sys.executable, args=["-m", "crg_climate_mcp.server", "--data-dir", str(data)],
+                                   env={"PYTHONPATH": os.environ["PYTHONPATH"]} if "PYTHONPATH" in os.environ else None)
     async with Client(params) as c:
         assert len((await ok(c, "list_data_files"))["files"]) == 5
         assert "not inside" in await refused(c, "inspect_file", file="../secret.csv")
+
+
+@pytest.mark.anyio
+async def test_extremes_keep_legacy_cold_nights_and_use_new_indices_in_all_tools(client):
+    for index, variable, comparison, percentile in (
+        ("hot", "TMAX", ">", 95), ("warm_nights", "TMIN", ">", 95),
+        ("cold_days", "TMAX", "<", 5), ("cold", "TMIN", "<", 5),
+    ):
+        result = await ok(client, "analyze_trend", file="alpha.csv", index=index)
+        cut = result["index"]["cutoff"]
+        assert (cut["comparison"], cut["percentile"]) == (comparison, percentile)
+        assert variable in result["index"]["label"]
+    cycles = await ok(client, "find_cycles", file="alpha.csv", index="warm_nights",
+                      baseline_start=1981, baseline_end=1990)
+    assert cycles["options"]["threshold"] == {"mode": "percentile", "value": 95, "baseline": [1981, 1990]}
+    assert cycles["mesa"]
+    comparison = await ok(client, "compare_stations", files=["both.csv"], index="cold_days",
+                          threshold=32, threshold_kind="absolute")
+    assert len(comparison["stations"]) == 2
+    assert all("TMAX < 32" in r["label"] for r in comparison["stations"])

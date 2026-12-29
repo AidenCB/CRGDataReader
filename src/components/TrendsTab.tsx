@@ -1,177 +1,43 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
 import { toCsv } from '../lib/csv';
 import { downloadText } from '../lib/download';
 import {
-  autoDigits,
-  fmtNum,
-  fmtP,
-  pText,
-  fmtSigned,
-  INDEX_ORDER,
-  INDEX_VARIABLE,
-  inchesTo,
-  MINUS,
-  ordinal,
-  ordinalSuffix,
-  precipUnit,
-  safeFileName,
-  tidy,
-  MM_PER_INCH,
+  autoDigits, EXTREMES, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
+  MINUS, ordinal, safeFileName, yearRanges,
 } from '../lib/format';
-import { dailyStations, revisions, shiftFor, useQuality } from '../state/quality';
+import { customIssue, hasVariable, indexColumns, indexOptions, indexVariable } from '../state/indices';
+import { dailyStations, revisions, shiftFor, useQuality, type QualityAll } from '../state/quality';
 import { isSheetEdited } from '../state/sheet';
-import { useScope, useStore, type PrecipThreshold, type Settings, type StationMeta } from '../state/store';
+import { useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis } from '../state/useAnalysis';
-import type { AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Significance, UnitSystem } from '../types';
+import type { AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Significance } from '../types';
+import { CustomIndexBuilder, ThresholdControl } from './IndexControls';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
-
-// ---------------------------------------------------------------------------
-// Labels and thresholds
-// ---------------------------------------------------------------------------
-
-export function precipDisplay(t: PrecipThreshold, units: UnitSystem): number {
-  const inches = t.unit === 'mm' ? t.value / MM_PER_INCH : t.value;
-  if ((units === 'metric') === (t.unit === 'mm')) return t.value; // shown exactly as typed
-  return inchesTo(units, inches);
-}
-
-export function indexTabLabel(it: IndexType, s: Settings): string {
-  const u = precipUnit(s.units);
-  switch (it) {
-    case 'hot':
-      return `Hot Days (>${ordinal(s.thresholds.hot)})`;
-    case 'cold':
-      return `Cold Days (<${ordinal(s.thresholds.cold)})`;
-    case 'prcp':
-      return 'Annual Precip';
-    case 'heavy':
-      return `Heavy Rain (>${tidy(precipDisplay(s.thresholds.heavy, s.units), 2)} ${u})`;
-    case 'storm5':
-      return `5-Day Storm (>${tidy(precipDisplay(s.thresholds.storm5, s.units), 2)} ${u})`;
-  }
-}
-
-export function thresholdPayload(it: AnyIndexType, s: Settings): unknown {
-  if (it === 'hot') return s.thresholds.hot;
-  if (it === 'cold') return s.thresholds.cold;
-  if (it === 'heavy' || it === 'storm5') return { value: s.thresholds[it].value, unit: s.thresholds[it].unit };
-  return null;
-}
 
 const SUBJECT: Record<IndexType, string> = {
   hot: 'Hot days',
-  cold: 'Cold days',
+  warm_nights: 'Warm nights',
+  cold_days: 'Cold days',
+  cold: 'Cold nights',
   prcp: 'Annual precipitation',
   heavy: 'Heavy-rain days',
   storm5: '5-day storm events',
+  custom: 'Custom index',
 };
-
-const COUNT_NOUN: Partial<Record<IndexType, string>> = {
-  hot: 'hot days',
-  cold: 'cold days',
-  heavy: 'heavy-rain days',
-  storm5: 'storm events',
-};
-
-export function hasVariable(sheetColumns: string[], it: IndexType): boolean {
-  return sheetColumns.includes(INDEX_VARIABLE[it]);
-}
 
 function perDecadeUnit(unit: string | null): string {
   if (!unit) return 'per decade';
   return `${unit} per decade`;
 }
 
-function yAxisTitle(it: AnyIndexType, unit: string | null, valueUnit: string | null): string {
+function yAxisTitle(it: AnyIndexType, unit: string | null, valueUnit: string | null, variable: string): string {
+  if (it === 'custom') return unit === 'days' ? 'Days' : variable + (unit ? ` (${unit})` : '');
   if (it === 'annual_series') return valueUnit ?? 'Value';
   if (unit === 'days') return 'Days per year';
   if (unit === 'events') return 'Events per year';
   return `Precipitation (${unit})`;
-}
-
-// ---------------------------------------------------------------------------
-// Threshold input
-// ---------------------------------------------------------------------------
-
-function NumberCommit({ value, onCommit, min, max, step, label }: { value: number; onCommit: (v: number) => void; min: number; max: number; step: number; label: string }) {
-  const [draft, setDraft] = useState(String(value));
-  const [bad, setBad] = useState(false);
-  useEffect(() => {
-    setDraft(String(value));
-    setBad(false);
-  }, [value]);
-  const commit = () => {
-    const n = Number(draft);
-    if (!Number.isFinite(n) || n < min || n > max) {
-      setBad(true);
-      return;
-    }
-    setBad(false);
-    if (n !== value) onCommit(n);
-  };
-  return (
-    <input
-      type="number"
-      aria-label={label}
-      aria-invalid={bad}
-      title={bad ? `Enter a value between ${min} and ${max}` : undefined}
-      style={bad ? { borderColor: 'var(--red)' } : undefined}
-      value={draft}
-      step={step}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') commit();
-        if (e.key === 'Escape') {
-          setDraft(String(value));
-          setBad(false);
-        }
-      }}
-    />
-  );
-}
-
-function ThresholdControl({ it, cutoff }: { it: IndexType; cutoff: string | null }) {
-  const { state, dispatch } = useStore();
-  const s = state.settings;
-  const setT = (patch: Partial<Settings['thresholds']>) => dispatch({ type: 'settings', patch: { thresholds: { ...s.thresholds, ...patch } } });
-  const u = precipUnit(s.units);
-  if (it === 'hot' || it === 'cold') {
-    return (
-      <span className="thresh-inline">
-        <span className="thresh-label">Threshold</span> {it === 'hot' ? 'TMAX >' : 'TMIN <'}
-        <NumberCommit
-          label={`${it === 'hot' ? 'Hot' : 'Cold'} day percentile`}
-          value={s.thresholds[it]}
-          min={it === 'hot' ? 50 : 0.1}
-          max={it === 'hot' ? 99.9 : 50}
-          step={1}
-          onCommit={(v) => setT({ [it]: v })}
-        />
-        {ordinalSuffix(s.thresholds[it])} percentile {cutoff && <span className="muted">({cutoff})</span>}
-      </span>
-    );
-  }
-  if (it === 'heavy' || it === 'storm5') {
-    const shown = Number(precipDisplay(s.thresholds[it], s.units).toFixed(3));
-    return (
-      <span className="thresh-inline">
-        <span className="thresh-label">Threshold</span> {it === 'storm5' ? '5-day PRCP total >' : 'Daily PRCP >'}
-        <NumberCommit
-          label={`${it === 'heavy' ? 'Heavy rain' : 'Storm'} threshold in ${u}`}
-          value={shown}
-          min={0}
-          max={s.units === 'metric' ? 2000 : 80}
-          step={s.units === 'metric' ? 1 : 0.1}
-          onCommit={(v) => setT({ [it]: { value: v, unit: u } })}
-        />
-        {u}
-      </span>
-    );
-  }
-  return <span className="thresh-inline muted">Calendar-year PRCP total</span>;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +61,7 @@ function totalChange(it: AnyIndexType, slopePerYear: number, years: number, firs
   const change = slopePerYear * years;
   const digits = Math.abs(change) >= 10 ? 0 : 1;
   const mag = Math.abs(change).toFixed(digits);
-  const noun = it !== 'annual_series' ? COUNT_NOUN[it] : undefined;
+  const noun = isExtreme(it) ? SUBJECT[it].toLowerCase() : it === 'heavy' ? 'heavy-rain days' : it === 'storm5' ? 'storm events' : null;
   if (noun) {
     return change >= 0 ? `+${mag} ${noun}/yr since ${firstYear}` : `${mag} fewer ${noun}/yr since ${firstYear}`;
   }
@@ -216,16 +82,16 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     index_type: it,
     year_start: scope.yearStart,
     year_end: scope.yearEnd,
-    threshold: thresholdPayload(it, s),
+    ...indexOptions(it, s),
     display_units: s.units,
   };
   const req = {
     fn: 'api_index_and_trends',
     payload,
-    scope: scopeKey('trends', { st: revisions([st]), it, y0: scope.yearStart, y1: scope.yearEnd, thr: payload.threshold, units: s.units }),
+    scope: scopeKey('trends', { st: revisions([st]), ...payload }),
   };
   const res = useAnalysis<IndexTrendsResult>(req);
-  const r = res.data;
+  const r = res.stale ? null : res.data;
   const valueUnit = it === 'annual_series' ? st.valueUnit : null;
 
   const chart = useMemo(() => {
@@ -271,7 +137,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     const layout = baseLayout({
       margin: { l: 60, r: 14, t: 8, b: 34 },
       xaxis: axis({ range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ title: axisTitle(yAxisTitle(it, index.unit, valueUnit)), rangemode: index.unit && it !== 'annual_series' ? 'tozero' : 'normal' }),
+      yaxis: axis({ title: axisTitle(yAxisTitle(it, index.unit, valueUnit, index.variable)), rangemode: index.unit && it !== 'annual_series' && it !== 'custom' ? 'tozero' : 'normal' }),
     });
     const resid = trends.residuals;
     const maxAbs = Math.max(1e-9, ...resid.map((v) => (v === null ? 0 : Math.abs(v))));
@@ -294,8 +160,9 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     return { traces, layout, residData, residLayout };
   }, [r, s.layers, scope.yearStart, scope.yearEnd, it, valueUnit]);
 
-  const label = it === 'annual_series' ? `Annual ${r?.index.label ?? 'series'}` : SUBJECT[it];
-  const shift = shiftFor(quality, st.id, it === 'annual_series' ? 'series' : INDEX_VARIABLE[it]);
+  const label = it === 'annual_series' ? `Annual ${r?.index.label ?? 'series'}` : it === 'custom' ? r?.index.label ?? SUBJECT[it] : SUBJECT[it];
+  const variable = indexVariable(it, s);
+  const shift = shiftFor(quality, st.id, variable);
   const edited = isSheetEdited(state.sheets[st.id]);
 
   let lead: ReactNode = null;
@@ -333,23 +200,34 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         );
       }
       const adj = lin.p_value_adjusted !== null && fmtP(lin.p_value_adjusted) !== fmtP(lin.p_value) ? ` (autocorrelation-adjusted ${pText(lin.p_value_adjusted)})` : '';
+      const modified = mk.p_value_modified != null && mk.p_value_modified !== mk.p_value
+        ? `, modified ${pText(mk.p_value_modified)}` : '';
       cite =
-        `Linear t-test ${pText(lin.p_value)}${adj} · Mann-Kendall τ = ${fmtSigned(mk.tau, 2)} (${pText(mk.p_value)}) · ` +
+        `Linear t-test ${pText(lin.p_value)}${adj} · Mann-Kendall τ = ${fmtSigned(mk.tau, 2)} (${pText(mk.p_value)}${modified}) · ` +
         `Sen slope ${fmtSigned(mk.sen_slope_per_decade, autoDigits(mk.sen_slope_per_decade))} ${perDecadeUnit(unit)} · n = ${stats.n} yrs` +
         (edited ? ' · includes manual edits' : '');
     }
     const excluded = r.index.excluded_years.map((e) => e.year);
-    if (excluded.length) notes.push(`${it === 'annual_series' ? 'No value in the file' : 'Excluded (fewer than 80% valid days)'}: ${excluded.join(', ')}.`);
-    if (r.index.cutoff && (it === 'hot' || it === 'cold')) {
-      notes.push(`Cutoff ${it === 'hot' ? 'TMAX >' : 'TMIN <'} ${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}, the ${ordinal(it === 'hot' ? s.thresholds.hot : s.thresholds.cold)} percentile of daily values in ${r.index.year_start}–${r.index.year_end}.`);
+    if (excluded.length) {
+      const why = it === 'annual_series' ? 'Missing values' : 'Excluded years with fewer than 80% valid days';
+      notes.push(`${why} include ${yearRanges(excluded)}.`);
+    }
+    if (r.index.cutoff && isExtreme(it)) {
+      notes.push(`${variable} ${EXTREMES[it].comparison} ${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit} is the ${ordinal(s.thresholds[it])} percentile of daily values from valid years in ${r.index.year_start}–${r.index.year_end}.`);
+    }
+    if (it === 'custom') {
+      if (r.index.cutoff?.mode === 'percentile') {
+        notes.push(`The cutoff is ${fmtNum(r.index.cutoff_value, 3)} ${r.index.cutoff_unit ?? ''}.`);
+      }
+      notes.push(...r.index.notes);
     }
     if (r.trends.stats.linear?.autocorrelation_note) notes.push(r.trends.stats.linear.autocorrelation_note);
   }
 
-  const cutoffText = r && (it === 'hot' || it === 'cold') && r.index.cutoff_value !== null ? `${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}` : null;
+  const cutoffText = r && isExtreme(it) && r.index.cutoff_value !== null ? `${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}` : null;
   const sigma = r?.trends.stats.gaussian?.sigma ?? 1.5;
   const window = r?.trends.stats.gaussian?.window ?? 9;
-  const fileBase = safeFileName(`${st.name}_${it}_${scope.yearStart}-${scope.yearEnd}`);
+  const fileBase = safeFileName(`${st.name}_${it === 'custom' ? label : it}_${scope.yearStart}-${scope.yearEnd}`);
 
   const exportCsv = () => {
     if (!r) return;
@@ -362,7 +240,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   return (
     <>
       <div className="controls-row">
-        {it === 'annual_series' ? <span className="thresh-inline muted">Annual values as imported{valueUnit ? ` (${valueUnit})` : ''}</span> : <ThresholdControl it={it} cutoff={cutoffText} />}
+        {it === 'annual_series' ? <span className="thresh-inline muted">Annual values as imported{valueUnit ? ` (${valueUnit})` : ''}</span> : it === 'custom' ? <strong>{label}</strong> : <ThresholdControl it={it} cutoff={cutoffText} />}
         <div className="layer-checks" role="group" aria-label="Chart layers">
           {(
             [
@@ -393,11 +271,11 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         </div>
       ) : chart ? (
         <>
-          <div className={`chart-slot${res.stale ? ' is-stale' : ''}`}>
+          <div className="chart-slot">
             <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={300} ariaLabel={`${label} at ${st.name}, ${scope.yearStart}–${scope.yearEnd}`} />
           </div>
           {s.layers.resid && (
-            <div className={`chart-slot${res.stale ? ' is-stale' : ''}`} style={{ marginTop: -2 }}>
+            <div className="chart-slot" style={{ marginTop: -2 }}>
               <PlotlyChart ref={residRef} data={chart.residData} layout={chart.residLayout} height={150} ariaLabel="Residuals from the linear trend" />
             </div>
           )}
@@ -410,7 +288,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
 
       {shift && (
         <div className="stat-lead warn-accent" role="note">
-          Caution: {st.name} has a possible {shift.break_year} step shift in {it === 'annual_series' ? 'this series' : INDEX_VARIABLE[it]} (see Data &amp; Quality).
+          Caution: {st.name} has a possible {shift.break_year} step shift in {it === 'annual_series' ? 'this series' : variable} (see Data &amp; Quality).
           The trend size may include a non-climatic jump.
           {shift.mode === 'single' && ' This was a single-station test, which a steady long-term trend can also trigger.'}
           <div className="warn-actions">
@@ -420,7 +298,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           </div>
         </div>
       )}
-      <div className={res.stale ? 'is-stale' : undefined}>
+      <div>
         {lead}
         {cite && <p className="stat-cite">{cite}</p>}
         {notes.length > 0 && <p className="stat-cite">{notes.join(' ')}</p>}
@@ -435,15 +313,14 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           </p>
           <p>
             <strong>Mann-Kendall (τ)</strong> tests for a steady rise or fall without assuming a straight line or normal data; the <strong>Theil-Sen</strong> slope is
-            the median of all pairwise slopes, so single extreme years barely move it.
+            the median of all pairwise slopes. The modified p-value accounts for serial correlation.
           </p>
           <p>
-            <strong>Significance markers:</strong> <strong>**</strong> both tests p &lt; 0.05 · <strong>*</strong> Mann-Kendall only · <strong>†</strong> linear test
+            Significance markers use the raw p-values. <strong>**</strong> both tests p &lt; 0.05 · <strong>*</strong> Mann-Kendall only · <strong>†</strong> linear test
             only · <strong>ns</strong> no clear trend.
           </p>
           <p>
-            <strong>Valid years:</strong> a year counts only when at least 80% of its days have a valid value for the variable (≥ 292 of 365 days). Percentile cutoffs
-            are computed from all valid daily values in the selected years.
+            <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Only valid years or seasons contribute daily observations to a percentile cutoff.
           </p>
           <p>
             <strong>{window}-yr Gaussian</strong> smoothing uses weights ∝ exp(−k²/2σ²) with σ = window/6 = {fmtNum(sigma, 1)} yr, truncated at ±3σ, with reflected
@@ -480,6 +357,19 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
 // Compare All
 // ---------------------------------------------------------------------------
 
+function comparisonHomogeneity(quality: QualityAll, stationId: string, variable: string) {
+  const result = quality.byStation[stationId];
+  if (!result || result.error) return 'Unavailable';
+  if (result.stale || result.loading) return 'Checking…';
+  const h = result.data?.homogeneity_by_variable?.[variable]?.homogeneity;
+  if (!h) return 'Not tested';
+  if (h.n < 10) return 'Too few years';
+  if (h.break_year_disagreement) return 'Break years disagree';
+  return h.shift_detected ? `Possible ${variable} shift ~${h.break_year}` : 'No shift detected';
+}
+
+const EXTREME_COLORS = { hot: C.red, warm_nights: C.amber, cold_days: C.blue, cold: '#3B426A' };
+
 function CompareTrends({ it }: { it: IndexType }) {
   const { state } = useStore();
   const scope = useScope();
@@ -488,30 +378,28 @@ function CompareTrends({ it }: { it: IndexType }) {
   const chartRef = useRef<PlotHandle>(null);
   const daily = dailyStations(state.stations);
   const common = scope.common;
-  const types: IndexType[] = it === 'hot' || it === 'cold' ? ['hot', 'cold'] : [it];
-
-  const requests = types.map((t) =>
-    common && daily.length
-      ? {
-          fn: 'api_compare_all',
-          payload: {
-            station_ids: daily.map((d) => d.id),
-            index_types: [t],
-            year_start: common[0],
-            year_end: common[1],
-            threshold: thresholdPayload(t, s),
-            display_units: s.units,
-          },
-          scope: scopeKey('compare', { st: revisions(daily), t, y0: common[0], y1: common[1], thr: thresholdPayload(t, s), units: s.units }),
-        }
-      : null,
-  );
+  const [allExtremes, setAllExtremes] = useState(false);
+  const types: IndexType[] = isExtreme(it) && allExtremes ? EXTREME_ORDER : [it];
+  const requests = types.map((t) => {
+    if (!common || !daily.length) return null;
+    const payload = {
+      station_ids: daily.map((d) => d.id),
+      index_types: [t],
+      year_start: common[0],
+      year_end: common[1],
+      ...indexOptions(t, s),
+      display_units: s.units,
+    };
+    return { fn: 'api_compare_all', payload, scope: scopeKey('compare', { st: revisions(daily), ...payload }) };
+  });
   const results = useAnalyses<CompareResult>(requests);
-  const loading = results.some((r) => !r.data && !r.error);
-  const stale = results.some((r) => r.stale);
+  const loading = results.some((r) => r.loading);
   const error = results.find((r) => r.error)?.error;
-  const rows: CompareRow[] = results.flatMap((r) => r.data?.rows ?? []);
-  const engineErrors = results.flatMap((r) => r.data?.errors ?? []);
+  const current = results.filter((r) => !r.stale);
+  const rows = current.flatMap((r) => r.data?.rows ?? []);
+  const engineErrors = current.flatMap((r) => r.data?.errors ?? []);
+  const check = (r: CompareRow) => comparisonHomogeneity(quality, r.station_id, indexVariable(r.index_type, s));
+  const checking = rows.some((r) => check(r) === 'Checking…');
   const names = new Map(state.stations.map((x) => [x.id, x.name]));
   const order = daily.map((d) => d.id);
 
@@ -524,15 +412,15 @@ function CompareTrends({ it }: { it: IndexType }) {
       return {
         type: 'bar',
         orientation: 'h',
-        name: t === 'hot' ? 'Hot days' : t === 'cold' ? 'Cold days' : SUBJECT[t],
+        name: SUBJECT[t],
         y: rs.map((r) => names.get(r.station_id) ?? r.station_name),
         x: rs.map((r) => r.slope_per_decade),
         text: rs.map((r) => r.significance),
         textposition: 'outside',
         cliponaxis: false,
         textfont: { size: 11, color: C.ink },
-        marker: { color: t === 'cold' ? C.blue : t === 'hot' ? C.red : C.maroon },
-        hovertemplate: `%{y}: %{x:+.2f} ${unit}/decade (%{text})<extra>${t === 'hot' ? 'Hot days' : t === 'cold' ? 'Cold days' : SUBJECT[t]}</extra>`,
+        marker: { color: isExtreme(t) ? EXTREME_COLORS[t] : C.maroon },
+        hovertemplate: `%{y}: %{x:+.2f} ${unit}/decade (%{text})<extra>${SUBJECT[t]}</extra>`,
       };
     });
     const maxAbs = Math.max(1e-6, ...rows.map((r) => Math.abs(r.slope_per_decade ?? 0)));
@@ -546,7 +434,7 @@ function CompareTrends({ it }: { it: IndexType }) {
         legend: { orientation: 'h', y: 1.12, x: 0, font: { size: 12 } },
         margin: { l: 10, r: 30, t: types.length > 1 ? 30 : 8, b: 40 },
         xaxis: axis({
-          title: axisTitle(`Trend (${unit} per decade)`),
+          title: axisTitle(`Trend (${perDecadeUnit(unit)})`),
           range: [-maxAbs * 1.3, maxAbs * 1.3],
           zeroline: true,
           zerolinecolor: C.muted,
@@ -555,29 +443,42 @@ function CompareTrends({ it }: { it: IndexType }) {
         yaxis: axis({ autorange: 'reversed', showgrid: false, categoryorder: 'array', categoryarray: stationsY }),
       }),
     };
-  }, [JSON.stringify(rows.map((r) => [r.station_id, r.index_type, r.slope_per_decade, r.significance, r.unit])), [...names].join()]);
+  }, [types.join(','), JSON.stringify(rows.map((r) => [r.station_id, r.index_type, r.slope_per_decade, r.significance, r.unit])), [...names].join()]);
 
   if (!daily.length) return <p className="info-note">Compare All works with daily station files. The loaded stations are annual series.</p>;
   if (!common) return <p className="info-note">The loaded stations have no complete years in common within {scope.yearStart}–{scope.yearEnd}.</p>;
 
   const exportCsv = () => {
-    const header = ['Station', 'Index', 'Unit', 'Slope per decade', 'Sen slope per decade', 'Mann-Kendall tau', 'Linear p', 'Mann-Kendall p', 'Significance', 'Years', 'Homogeneity'];
-    const body = rows.map((r) => {
-      const sh = shiftFor(quality, r.station_id, INDEX_VARIABLE[r.index_type as IndexType]);
-      return [names.get(r.station_id) ?? r.station_name, r.label, r.unit, r.slope_per_decade, r.sen_slope_per_decade, r.mk_tau, r.linear_p, r.mk_p, r.significance, r.n, sh ? `possible shift ${sh.break_year}` : 'no shift detected'];
-    });
+    const header = ['Station', 'Index', 'Unit', 'Cutoff', 'Cutoff unit', 'Slope per decade', 'Sen slope per decade',
+      'Mann-Kendall tau', 'Linear p', 'Adjusted linear p', 'Mann-Kendall p', 'Modified Mann-Kendall p',
+      'Significance', 'Years', 'Homogeneity'];
+    const body = rows.map((r) => [
+      names.get(r.station_id) ?? r.station_name, r.label, r.unit, r.cutoff_value, r.cutoff_unit, r.slope_per_decade,
+      r.sen_slope_per_decade, r.mk_tau, r.linear_p, r.linear_p_adjusted, r.mk_p, r.mk_p_modified, r.significance, r.n, check(r),
+    ]);
     downloadText(safeFileName(`compare_${types.join('-')}_${common[0]}-${common[1]}`) + '.csv', toCsv(header, body), 'text/csv');
   };
 
   return (
     <>
+      {it !== 'custom' && (
+        <div className="controls-row">
+          <ThresholdControl it={it} cutoff={null} />
+          {isExtreme(it) && (
+            <label className="thresh-inline">
+              <input type="checkbox" checked={allExtremes} onChange={(e) => setAllExtremes(e.target.checked)} />
+              Show all four extremes
+            </label>
+          )}
+        </div>
+      )}
       {error ? (
         <div className="inline-error" role="alert">
           <span>Could not compare stations: {error}</span>
         </div>
       ) : chart ? (
-        <div className={`chart-slot${stale ? ' is-stale' : ''}`}>
-          <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={Math.max(170, 70 + daily.length * (types.length > 1 ? 56 : 40))} ariaLabel="Trend per decade by station" />
+        <div className="chart-slot">
+          <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={Math.max(170, 70 + daily.length * (types.length > 1 ? 104 : 40))} ariaLabel="Trend per decade by station" />
         </div>
       ) : (
         <div className="chart-placeholder" style={{ height: 180 }}>
@@ -589,7 +490,7 @@ function CompareTrends({ it }: { it: IndexType }) {
         {state.stations.length > daily.length ? ' · annual-series files are not included' : ''}
         {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
       </p>
-      <div className={`table-scroll${stale ? ' is-stale' : ''}`}>
+      <div className="table-scroll">
         <table className="cmp-table">
           <thead>
             <tr>
@@ -606,13 +507,18 @@ function CompareTrends({ it }: { it: IndexType }) {
           </thead>
           <tbody>
             {rows.map((r) => {
-              const sh = shiftFor(quality, r.station_id, INDEX_VARIABLE[r.index_type as IndexType]);
+              const homogeneity = check(r);
               return (
                 <tr key={`${r.station_id}-${r.index_type}`}>
                   <td>
                     <strong>{names.get(r.station_id) ?? r.station_name}</strong>
                   </td>
-                  <td>{r.index_type === 'hot' || r.index_type === 'cold' ? SUBJECT[r.index_type] : r.label}</td>
+                  <td>
+                    {isExtreme(r.index_type) ? SUBJECT[r.index_type] : r.label}
+                    {(isExtreme(r.index_type) || (r.index_type === 'custom' && s.customIndex.mode === 'percentile')) && r.cutoff_value != null && (
+                      <div className="sec-note">{fmtNum(r.cutoff_value, 2)} {r.cutoff_unit}</div>
+                    )}
+                  </td>
                   <td className="num">
                     {fmtSigned(r.slope_per_decade, autoDigits(r.slope_per_decade ?? 0))} {r.unit}
                   </td>
@@ -621,7 +527,7 @@ function CompareTrends({ it }: { it: IndexType }) {
                   <td className="num">{fmtP(r.linear_p)}</td>
                   <td className="num">{fmtP(r.mk_p)}</td>
                   <td>{r.significance}</td>
-                  <td>{sh ? <span className="amber-text">Possible {INDEX_VARIABLE[r.index_type as IndexType]} shift ~{sh.break_year}</span> : <span className="muted">No shift detected</span>}</td>
+                  <td className={homogeneity.startsWith('Possible') ? 'amber-text' : 'muted'}>{homogeneity}</td>
                 </tr>
               );
             })}
@@ -633,10 +539,10 @@ function CompareTrends({ it }: { it: IndexType }) {
       </p>
       <div className="action-footer">
         <div className="btn-group">
-          <button type="button" className="btn-outline" disabled={!rows.length} onClick={exportCsv}>
+          <button type="button" className="btn-outline" disabled={!rows.length || loading || checking} onClick={exportCsv}>
             Export CSV
           </button>
-          <button type="button" className="btn-outline" disabled={!chart} onClick={() => void chartRef.current?.downloadPng(safeFileName(`compare_${types.join('-')}`))}>
+          <button type="button" className="btn-outline" disabled={!chart || loading} onClick={() => void chartRef.current?.downloadPng(safeFileName(`compare_${types.join('-')}`))}>
             Download PNG
           </button>
         </div>
@@ -655,9 +561,10 @@ export function TrendsTab() {
   const s = state.settings;
   const st = scope.station;
   const annual = !scope.isCompare && st?.kind === 'annual_series';
-  const columns = st && state.sheets[st.id] ? state.sheets[st.id].current.columns.map((c) => c.name.toUpperCase()) : [];
-  const available = (it: IndexType) => scope.isCompare || hasVariable(columns, it);
-  const it = s.index;
+  const columns = indexColumns(state, scope);
+  const available = (it: IndexType) => hasVariable(columns, it);
+  const extreme = available(s.lastExtreme) ? s.lastExtreme : EXTREME_ORDER.find(available) ?? 'hot';
+  const it = isExtreme(s.index) ? extreme : s.index;
 
   if (annual && st) {
     return (
@@ -670,54 +577,33 @@ export function TrendsTab() {
     );
   }
 
-  const tabs = (
-    <div className="index-tabs" role="tablist" aria-label="Climate index">
-      {INDEX_ORDER.map((x) => (
-        <button
-          key={x}
-          type="button"
-          role="tab"
-          aria-selected={x === it}
-          className="idx-tab"
-          disabled={!available(x)}
-          title={available(x) ? undefined : `This station has no ${INDEX_VARIABLE[x]} column`}
-          onClick={() => dispatch({ type: 'settings', patch: { index: x } })}
-        >
-          {indexTabLabel(x, s)}
-        </button>
-      ))}
-    </div>
-  );
-
-  if (scope.isCompare) {
-    return (
-      <>
-        {tabs}
-        <div className="controls-row">
-          <ThresholdControl it={it} cutoff={null} />
-        </div>
-        <CompareTrends it={it} />
-      </>
-    );
-  }
-  if (!st) return null;
-  if (!available(it)) {
-    const first = INDEX_ORDER.find(available);
-    return (
-      <>
-        {tabs}
-        <p className="info-note">
-          {first
-            ? `${st.name} has no ${INDEX_VARIABLE[it]} column. Choose another index above.`
-            : `${st.name} has no TMAX, TMIN or PRCP column. Rename a column in the Spreadsheet (for example to TMAX) to enable the climate indices.`}
-        </p>
-      </>
-    );
-  }
+  const tabs: [IndexType, string][] = [
+    [extreme, 'Temperature Extremes'], ['prcp', 'Annual Precip'], ['heavy', 'Heavy Rain'],
+    ['storm5', '5-Day Storm'], ['custom', 'Custom Index'],
+  ];
+  const issue = it === 'custom' ? customIssue(columns, s.customIndex)
+    : available(it) ? null
+    : `This index needs ${isExtreme(it) ? 'TMAX or TMIN' : 'PRCP'}. Choose another index or use Custom Index with a numeric column.`;
   return (
     <>
-      {tabs}
-      <SingleTrends st={st} it={it} />
+      <div className="index-tabs" role="tablist" aria-label="Climate index">
+        {tabs.map(([type, label]) => (
+          <button
+            key={label}
+            type="button"
+            role="tab"
+            aria-selected={it === type}
+            className="idx-tab"
+            disabled={!available(type)}
+            title={available(type) ? undefined : `Requires ${isExtreme(type) ? 'TMAX or TMIN' : type === 'custom' ? 'a numeric column' : 'PRCP'}`}
+            onClick={() => dispatch({ type: 'settings', patch: { index: type } })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {it === 'custom' && <CustomIndexBuilder />}
+      {issue ? <p className="info-note">{issue}</p> : scope.isCompare ? <CompareTrends it={it} /> : st && <SingleTrends st={st} it={it} />}
     </>
   );
 }

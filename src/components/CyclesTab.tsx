@@ -2,13 +2,14 @@ import { useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C, SERIES_COLORS } from '../lib/chartTheme';
 import { downloadText, yearValueText } from '../lib/download';
-import { INDEX_ORDER, INDEX_VARIABLE, safeFileName } from '../lib/format';
+import { INDEX_ORDER, safeFileName } from '../lib/format';
 import { dailyStations, revisions } from '../state/quality';
 import { useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis, type AnalysisRequest } from '../state/useAnalysis';
 import type { AnyIndexType, CycleSeries, CyclesResult, IndexType, MesaResult, WaveletResult } from '../types';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
-import { hasVariable, indexTabLabel, thresholdPayload } from './TrendsTab';
+import { CustomIndexBuilder } from './IndexControls';
+import { customIssue, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable } from '../state/indices';
 
 const MIN_P = 2;
 const MAX_P = 32;
@@ -186,12 +187,13 @@ function MesaSettings() {
 function cyclesRequest(st: StationMeta, it: AnyIndexType, extra: { wavelet: boolean }, ctx: ReturnType<typeof useCtx>): AnalysisRequest {
   const { s, scope } = ctx;
   const mesa = s.cycles.arOrder !== null ? { ar_order: s.cycles.arOrder } : { criterion: s.cycles.criterion };
+  const [first, last] = scope.isCompare && scope.common ? scope.common : [scope.yearStart, scope.yearEnd];
   const payload = {
     station_id: st.id,
     index_type: it,
-    year_start: scope.yearStart,
-    year_end: scope.yearEnd,
-    threshold: thresholdPayload(it, s),
+    year_start: first,
+    year_end: last,
+    ...indexOptions(it, s),
     display_units: s.units,
     series: s.cycles.series,
     mesa,
@@ -200,17 +202,7 @@ function cyclesRequest(st: StationMeta, it: AnyIndexType, extra: { wavelet: bool
   return {
     fn: 'api_cycles',
     payload,
-    scope: scopeKey('cycles', {
-      st: revisions([st]),
-      it,
-      y0: scope.yearStart,
-      y1: scope.yearEnd,
-      thr: payload.threshold,
-      units: s.units,
-      series: s.cycles.series,
-      mesa,
-      w: extra.wavelet,
-    }),
+    scope: scopeKey('cycles', { st: revisions([st]), ...payload }),
   };
 }
 
@@ -225,7 +217,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   const mesaRef = useRef<PlotHandle>(null);
   const cwtRef = useRef<PlotHandle>(null);
   const res = useAnalysis<CyclesResult>(cyclesRequest(st, it, { wavelet: true }, ctx));
-  const r = res.data;
+  const r = res.stale ? null : res.data;
   const series = ctx.s.cycles.series;
 
   const mesaChart = useMemo(() => (r?.mesa ? { data: mesaTraces(r.mesa, C.maroon, 'MESA power', true), layout: mesaLayout(false) } : null), [r]);
@@ -311,7 +303,9 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   }, [r]);
 
   const where = `at ${st.name}`;
-  const fileBase = safeFileName(`${st.name}_${it}_${series}_${ctx.scope.yearStart}-${ctx.scope.yearEnd}`);
+  const { column, aggregation, season } = ctx.s.customIndex;
+  const name = it === 'custom' ? `${column}_${aggregation}_${season}` : it;
+  const fileBase = safeFileName(`${st.name}_${name}_${series}_${ctx.scope.yearStart}-${ctx.scope.yearEnd}`);
   const interp = r?.mesa?.interpolated_years ?? [];
 
   const exportSeries = () => {
@@ -417,9 +411,8 @@ function CompareCycles({ it }: { it: IndexType }) {
   const daily = dailyStations(state.stations);
   const requests = daily.map((st) => cyclesRequest(st, it, { wavelet: false }, ctx));
   const results = useAnalyses<CyclesResult>(requests);
-  const stale = results.some((r) => r.stale);
-  const ready = results.map((r, i) => ({ st: daily[i], r: r.data, error: r.error })).filter((x) => x.r?.mesa);
-  const failed = results.map((r, i) => ({ st: daily[i], msg: r.error ?? r.data?.errors.mesa })).filter((x) => x.msg);
+  const ready = results.map((r, i) => ({ st: daily[i], r: r.stale ? null : r.data, error: r.error })).filter((x) => x.r?.mesa);
+  const failed = results.map((r, i) => ({ st: daily[i], msg: r.error ?? (r.stale ? undefined : r.data?.errors.mesa) })).filter((x) => x.msg);
 
   const chart = useMemo(() => {
     if (!ready.length) return null;
@@ -446,7 +439,7 @@ function CompareCycles({ it }: { it: IndexType }) {
         </div>
       </div>
       {chart ? (
-        <div className={`chart-slot${stale ? ' is-stale' : ''}`}>
+        <div className="chart-slot">
           <PlotlyChart ref={ref} data={chart.data} layout={chart.layout} height={320} ariaLabel="MESA power spectra for all stations" />
         </div>
       ) : (
@@ -468,75 +461,70 @@ export function CyclesTab() {
   const s = state.settings;
   const st = scope.station;
   const annual = !scope.isCompare && st?.kind === 'annual_series';
-  const columns = st && state.sheets[st.id] ? state.sheets[st.id].current.columns.map((c) => c.name.toUpperCase()) : [];
-  const available = (x: IndexType) => scope.isCompare || hasVariable(columns, x);
+  const columns = indexColumns(state, scope);
+  const available = (x: IndexType) => hasVariable(columns, x);
   const it: AnyIndexType = annual ? 'annual_series' : s.cycles.index;
   const setCycles = (patch: Partial<typeof s.cycles>) => dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, ...patch } } });
 
   const controls = (exportSeries: (() => void) | null) => (
-    <div className="cyc-controls">
-      <div className="cyc-selects">
-        {annual ? (
-          <span className="muted" style={{ fontWeight: 600 }}>
-            Annual series
-          </span>
-        ) : (
+    <>
+      <div className="cyc-controls">
+        <div className="cyc-selects">
+          {annual ? (
+            <span className="muted" style={{ fontWeight: 600 }}>
+              Annual series
+            </span>
+          ) : (
+            <label>
+              Index
+              <select value={s.cycles.index} onChange={(e) => setCycles({ index: e.target.value as IndexType })}>
+                {INDEX_ORDER.map((x) => (
+                  <option key={x} value={x} disabled={!available(x)}>
+                    {indexLabel(x, s)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
-            Index
-            <select value={s.cycles.index} onChange={(e) => setCycles({ index: e.target.value as IndexType })}>
-              {INDEX_ORDER.map((x) => (
-                <option key={x} value={x} disabled={!available(x)}>
-                  {indexTabLabel(x, s)}
+            Series
+            <select value={s.cycles.series} onChange={(e) => setCycles({ series: e.target.value as CycleSeries })}>
+              {(Object.keys(SERIES_LABEL) as CycleSeries[]).map((k) => (
+                <option key={k} value={k}>
+                  {SERIES_LABEL[k]}
                 </option>
               ))}
             </select>
           </label>
+          <details className="plain-details">
+            <summary>Why detrend</summary>
+            <div className="details-body" style={{ maxWidth: 440 }}>
+              A long-term trend leaks power into the longest periods and can hide real cycles. Removing the linear trend isolates repeating multi-year cycles.
+              The 9-yr Gaussian low-pass keeps the trend and slow variations while damping cycles shorter than about 9 years.
+            </div>
+          </details>
+        </div>
+        {!scope.isCompare && (
+          <button type="button" className="btn-outline sm" disabled={!exportSeries} onClick={() => exportSeries?.()}>
+            Export series (.txt)
+          </button>
         )}
-        <label>
-          Series
-          <select value={s.cycles.series} onChange={(e) => setCycles({ series: e.target.value as CycleSeries })}>
-            {(Object.keys(SERIES_LABEL) as CycleSeries[]).map((k) => (
-              <option key={k} value={k}>
-                {SERIES_LABEL[k]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <details className="plain-details">
-          <summary>Why detrend</summary>
-          <div className="details-body" style={{ maxWidth: 440 }}>
-            A long-term trend leaks power into the longest periods and can hide real cycles. Removing the linear trend isolates repeating multi-year cycles.
-            The 9-yr Gaussian low-pass keeps the trend and slow variations while damping cycles shorter than about 9 years.
-          </div>
-        </details>
       </div>
-      {!scope.isCompare && (
-        <button type="button" className="btn-outline sm" disabled={!exportSeries} onClick={() => exportSeries?.()}>
-          Export series (.txt)
-        </button>
-      )}
-    </div>
+      {it === 'custom' && <CustomIndexBuilder />}
+    </>
   );
 
+  const issue = it === 'custom' ? customIssue(columns, s.customIndex)
+    : it !== 'annual_series' && !available(it) ? `This index needs ${indexVariable(it, s)}. Choose another index.` : null;
+  if (issue) return <>{controls(null)}<p className="info-note">{issue}</p></>;
   if (scope.isCompare) {
     return (
       <>
         {controls(null)}
-        <CompareCycles it={s.cycles.index} />
+        {scope.common ? <CompareCycles it={s.cycles.index} /> : <p className="info-note">No complete years in common.</p>}
       </>
     );
   }
   if (!st) return null;
-  if (!annual && !available(s.cycles.index)) {
-    return (
-      <>
-        {controls(null)}
-        <p className="info-note">
-          {st.name} has no {INDEX_VARIABLE[s.cycles.index]} column. Choose another index.
-        </p>
-      </>
-    );
-  }
   return <SingleCyclesView st={st} it={it}>{controls}</SingleCyclesView>;
 }
-

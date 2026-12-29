@@ -6,7 +6,7 @@ import { QualityTab } from './components/QualityTab';
 import { SpreadsheetTab } from './components/SpreadsheetTab';
 import { TrendsTab } from './components/TrendsTab';
 import { WorkspaceHeader } from './components/WorkspaceHeader';
-import { QualityContext, useQualityAll } from './state/quality';
+import { qualityRange, QualityContext, useQualityAll } from './state/quality';
 import type { SheetDoc, SheetSnapshot } from './state/sheet';
 import { syncStation } from './state/stations';
 import { deleteStation, loadSession, saveSettings, saveStation } from './state/storage';
@@ -44,7 +44,8 @@ function Workspace({ failedSyncs, onRetrySync }: { failedSyncs: FailedSync[]; on
   const scope = useScope();
   const tab = state.settings.tab;
   const visible = tab !== 'quality' ? null : scope.isCompare ? 'all' : scope.station?.id ?? null;
-  const quality = useQualityAll(state.stations, scope.yearStart, scope.yearEnd, state.settings.units, visible);
+  const [first, last] = qualityRange(scope, tab);
+  const quality = useQualityAll(state.stations, first, last, state.settings.units, visible);
   return (
     <QualityContext.Provider value={quality}>
       <WorkspaceHeader shiftedStations={quality.shifted} />
@@ -230,11 +231,11 @@ export default function App() {
             sheets[r.id] = { ...r.sheet, past: [], future: [] };
             saved.current.set(r.id, { meta: stations.find((s) => s.id === r.id)!, current: r.sheet.current, widths: r.sheet.widths });
           }
-          dispatch({ type: 'restore', stations, sheets, settings: { ...(session.settings ?? INITIAL_STATE.settings), tab: session.settings?.tab ?? 'quality' } });
+          dispatch({ type: 'restore', stations, sheets, settings: session.settings });
           // Re-create every station in the engine; these run before any analysis request.
           stations.forEach((st) => sync.send(st, sheets[st.id], true));
         } else if (session.settings) {
-          dispatch({ type: 'settings', patch: { ...session.settings, selected: '', lastSingle: null } });
+          dispatch({ type: 'restore', stations: [], sheets: {}, settings: session.settings });
         }
       })
       .finally(() => {

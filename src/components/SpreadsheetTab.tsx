@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { toCsv, toTsv } from '../lib/csv';
 import { downloadText } from '../lib/download';
 import { colLetter, fmtInt, safeFileName } from '../lib/format';
+import { formulaText, references } from '../state/formulas';
 import {
   cellKey,
   coerce,
@@ -20,6 +21,7 @@ import {
 } from '../state/sheet';
 import { useScope, useStore, type StationMeta } from '../state/store';
 import { ColumnPopover } from './ColumnPopover';
+import { DerivedColumnForm } from './spreadsheet/DerivedColumnForm';
 import { SheetFooter, SheetGrid } from './spreadsheet/SheetGrid';
 import { SheetToolbar } from './spreadsheet/SheetToolbar';
 import {
@@ -39,6 +41,7 @@ import {
   type Pos,
   type Selection,
 } from './spreadsheet/types';
+import { useRowDrag } from './spreadsheet/useRowDrag';
 import { useSheetClipboard } from './spreadsheet/useSheetClipboard';
 
 export function SpreadsheetTab() {
@@ -78,6 +81,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   const [popover, setPopover] = useState<{ c: number; rect: DOMRect } | null>(null);
   const [message, setMessage] = useState<{ text: string; warn?: boolean } | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [addingColumn, setAddingColumn] = useState(false);
   const [liveWidths, setLiveWidths] = useState<Record<string, number> | null>(null);
   const dragging = useRef(false);
 
@@ -239,6 +243,10 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   // ---------- editing ----------
   const startEdit = (initial?: string) => {
     if (!activeRow || !activeCol) return;
+    if (activeCol.formula) {
+      say('This column is calculated. Edit its source cells to update it.');
+      return;
+    }
     setEditing({ r: active.r, c: active.c, text: initial ?? editText(activeRow.c[activeCol.key] ?? null), typed: initial !== undefined });
     scrollIntoView(active);
   };
@@ -246,7 +254,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   const commitEdit = (text: string, at: Pos = active): boolean => {
     const row = view[at.r];
     const col = cols[at.c];
-    if (!row || !col) return true;
+    if (!row || !col || col.formula) return true;
     const res = coerce(col.type, text);
     if (!res.ok) {
       say(`“${text.trim()}” is not a valid ${col.type === 'date' ? 'date (use YYYY-MM-DD)' : col.type} for ${col.name}; the cell was not changed.`, true);
@@ -286,7 +294,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
 
   const clearRange = () => {
     const changes = rangeCells()
-      .filter(({ row, col }) => row.c[col.key] !== null && row.c[col.key] !== undefined)
+      .filter(({ row, col }) => !col.formula && row.c[col.key] !== null && row.c[col.key] !== undefined)
       .map(({ row, col }) => ({ rowId: row.id, colKey: col.key, value: null }));
     const n = writeCells(changes);
     if (n) say(`Cleared ${fmtInt(n)} cell${n === 1 ? '' : 's'}.`);
@@ -338,10 +346,11 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     if (res.changed || res.addedCount) commit({ rows: res.nextRows, edited: res.edited }, { nextRowId: res.nextRowId });
     say(
       `Pasted ${fmtInt(res.changed)} cell${res.changed === 1 ? '' : 's'}${res.addedCount ? ` (${res.addedCount} new row${res.addedCount === 1 ? '' : 's'})` : ''}.` +
+        (res.calculated ? ' Calculated columns are read-only and were skipped.' : '') +
         (res.invalid ? ` ${fmtInt(res.invalid)} value${res.invalid === 1 ? '' : 's'} did not match the column type and ${res.invalid === 1 ? 'was' : 'were'} skipped.` : '') +
         (res.hiddenRows ? ` ${fmtInt(res.hiddenRows)} row${res.hiddenRows === 1 ? '' : 's'} did not fit in the filtered view and ${res.hiddenRows === 1 ? 'was' : 'were'} not pasted; choose All to paste past the last row.` : '') +
         (res.hiddenCols ? ` ${fmtInt(res.hiddenCols)} column${res.hiddenCols === 1 ? '' : 's'} past the last column ${res.hiddenCols === 1 ? 'was' : 'were'} not pasted.` : ''),
-      res.invalid > 0 || res.hiddenRows > 0 || res.hiddenCols > 0,
+      res.invalid > 0 || res.calculated > 0 || res.hiddenRows > 0 || res.hiddenCols > 0,
     );
   };
 
@@ -394,6 +403,18 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
   };
 
   // ---------- columns ----------
+  const addDerivedColumn = (col: SheetColumn) => {
+    commit({ columns: [...cols, col] }, { nextColId: doc.nextColId + 1 });
+    setAddingColumn(false);
+    const position = { r: active.r, c: nCols };
+    select(position, false);
+    say(`Added ${col.name}. Its values update when you edit the source columns.`);
+    focusGrid();
+    requestAnimationFrame(() => {
+      if (scrollRef.current) scrollRef.current.scrollLeft = scrollRef.current.scrollWidth;
+    });
+  };
+
   const closePopover = useCallback((restore: boolean) => {
     setPopover((p) => {
       if (p && restore) requestAnimationFrame(() => headRefs.current.get(p.c)?.focus());
@@ -614,12 +635,28 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     return () => window.removeEventListener('pointerup', up);
   }, []);
 
+  /** Extend a whole-row selection from its anchor to row `r`. */
+  const extendRows = (r: number) =>
+    setSel((s) =>
+      s.rowMode && s.focus.r === r && s.focus.c === nCols - 1
+        ? s
+        : { anchor: { r: clampPos(s.anchor, nRows, nCols).r, c: 0 }, focus: { r, c: nCols - 1 }, rowMode: true },
+    );
+  const startRowDrag = useRowDrag(scrollRef, nRows, extendRows);
+
   const onGutterDown = (e: RPointerEvent, r: number) => {
-    if ((e.target as HTMLElement).tagName === 'INPUT') return;
+    if (e.button !== 0 || (e.target as HTMLElement).tagName === 'INPUT') return;
+    if (editing) finishEdit('blur');
     e.preventDefault();
     focusGrid();
-    if (e.shiftKey) setSel((s) => ({ anchor: { r: s.anchor.r, c: 0 }, focus: { r, c: nCols - 1 }, rowMode: true }));
+    // Delete prefers checked rows, so older ones must not outlive a new selection.
+    setChecked((s) => (s.size ? new Set() : s));
+    if (e.shiftKey) extendRows(r);
     else setSel({ anchor: { r, c: 0 }, focus: { r, c: nCols - 1 }, rowMode: true });
+    setBarDraft(null);
+    setShowOriginal(false);
+    dragging.current = false;
+    startRowDrag(e);
   };
 
   const toggleChecked = (id: number) =>
@@ -664,7 +701,8 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
 
   const activeAddr = activeRow && activeCol ? `${colLetter(active.c)}${rowPos.get(activeRow.id) ?? active.r + 1}` : '—';
   const activeValue = activeRow && activeCol ? editText(activeRow.c[activeCol.key] ?? null) : '';
-  const barValue = editing ? editing.text : barDraft ?? activeValue;
+  const barValue = activeCol?.formula ? `=${formulaText(activeCol.formula, cols)}` : editing ? editing.text : barDraft ?? activeValue;
+  const popoverColumn = popover && cols[popover.c];
 
   return (
     <div>
@@ -682,6 +720,9 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
         activeAddr={activeAddr}
         barValue={barValue}
         barDisabled={!activeRow || !activeCol}
+        barReadOnly={!!activeCol?.formula}
+        addingColumn={addingColumn}
+        onToggleColumn={() => setAddingColumn((open) => !open)}
         onFindChange={setFind}
         onFindNext={findNext}
         onFilterChange={setFilter}
@@ -719,6 +760,11 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
         }}
       />
 
+      {addingColumn && (
+        <DerivedColumnForm snap={snap} nextKey={`c${doc.nextColId}`} onCreate={addDerivedColumn}
+          onCancel={() => { setAddingColumn(false); focusGrid(); }} />
+      )}
+
       <SheetGrid
         stationName={st.name}
         scrollRef={scrollRef}
@@ -750,7 +796,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
         onStartResize={startResize}
         onCellDown={onCellDown}
         onCellOver={onCellOver}
-        onCellDoubleClick={() => startEdit()}
+        onCellDoubleClick={(e) => cellFromEvent(e) && startEdit()}
         onGutterDown={onGutterDown}
         onToggleChecked={toggleChecked}
         onEditingTextChange={(text) => editing && setEditing({ ...editing, text })}
@@ -770,15 +816,17 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
         message={message}
       />
 
-      {popover && cols[popover.c] && (
+      {popover && popoverColumn && (
         <ColumnPopover
-          key={cols[popover.c].key}
-          col={cols[popover.c]}
+          key={popoverColumn.key}
+          col={popoverColumn}
           index={popover.c}
           count={nCols}
           rows={rows}
           stationKind={st.kind}
           takenNames={cols.map((c) => c.name)}
+          dependents={cols.filter((c) => c.formula && references(c.formula, popoverColumn.key)).map((c) => c.name)}
+          expression={popoverColumn.formula ? formulaText(popoverColumn.formula, cols) : undefined}
           anchor={popover.rect}
           onClose={closePopover}
           actions={columnActions(popover.c)}

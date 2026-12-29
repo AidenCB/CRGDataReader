@@ -1,8 +1,16 @@
 // Shapes returned by python/crg_climate/worker_api.py (JSON, NaN -> null).
 
 export type Num = number | null;
-export type IndexType = 'hot' | 'cold' | 'prcp' | 'heavy' | 'storm5';
+export type ExtremeType = 'hot' | 'warm_nights' | 'cold_days' | 'cold';
+export type BuiltInIndex = ExtremeType | 'prcp' | 'heavy' | 'storm5';
+export type IndexType = BuiltInIndex | 'custom';
 export type AnyIndexType = IndexType | 'annual_series';
+export type Season = 'Annual' | 'DJF' | 'MAM' | 'JJA' | 'SON';
+export type CustomAggregation =
+  | 'mean' | 'sum'
+  | 'days_above' | 'days_below'
+  | 'max_consecutive_above' | 'max_consecutive_below'
+  | 'heating_degree_days' | 'cooling_degree_days';
 export type UnitSystem = 'imperial' | 'metric';
 export type HomogVariable = 'TMIN' | 'TMAX' | 'PRCP';
 export type StationKind = 'noaa_daily' | 'generic' | 'annual_series';
@@ -96,6 +104,9 @@ export interface Homogeneity {
   shift_detected: boolean;
   pettitt_significant?: boolean;
   snht_significant?: boolean;
+  pettitt_break_year?: number;
+  snht_break_year?: number;
+  break_year_disagreement?: boolean;
   break_year: number | null;
   pre_mean?: Num;
   post_mean?: Num;
@@ -110,6 +121,7 @@ export interface Homogeneity {
   variable?: string;
   unit?: string | null;
   reference_count?: number;
+  reference_ids?: string[];
   pairwise?: { reference_id: string; shift_detected: boolean; break_year: number | null; delta: Num }[];
   pairwise_confirmations?: number;
   pairwise_required?: number;
@@ -174,7 +186,7 @@ export interface LinearStats {
 export interface MannKendallStats {
   tau: number;
   p_value: number;
-  p_value_modified: number;
+  p_value_modified: Num;
   sen_slope_per_year: number;
   sen_slope_per_decade: number;
 }
@@ -268,6 +280,7 @@ export interface CompareRow {
   sen_slope_per_decade: Num;
   mk_tau: Num;
   mk_p: Num;
+  mk_p_modified: Num;
   significance: Significance;
   homogeneity_mode: string;
   shift_detected: boolean;

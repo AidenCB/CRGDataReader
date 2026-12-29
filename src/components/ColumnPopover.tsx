@@ -19,12 +19,14 @@ interface Props {
   rows: SheetRow[];
   stationKind: string;
   takenNames: string[];
+  dependents: string[];
+  expression?: string;
   anchor: DOMRect;
   onClose: (restoreFocus: boolean) => void;
   actions: ColumnActions;
 }
 
-export function ColumnPopover({ col, index, count, rows, stationKind, takenNames, anchor, onClose, actions }: Props) {
+export function ColumnPopover({ col, index, count, rows, stationKind, takenNames, dependents, expression, anchor, onClose, actions }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(col.name);
@@ -110,7 +112,7 @@ export function ColumnPopover({ col, index, count, rows, stationKind, takenNames
       </div>
       <div className="pop-row">
         <label htmlFor="pop-type">Type</label>
-        <select id="pop-type" value={type} onChange={(e) => setType(e.target.value as ColType)}>
+        <select id="pop-type" value={type} disabled={!!expression || dependents.length > 0} onChange={(e) => setType(e.target.value as ColType)}>
           {(Object.keys(TYPE_LABEL) as ColType[]).map((t) => (
             <option key={t} value={t}>
               {TYPE_LABEL[t]}
@@ -118,6 +120,10 @@ export function ColumnPopover({ col, index, count, rows, stationKind, takenNames
           ))}
         </select>
       </div>
+      {expression && <p className="sec-note">Calculated from <strong>{expression}</strong>. Edit the source cells to update it.</p>}
+      {dependents.length > 0 && (
+        <p className="sec-note">Used by {dependents.join(', ')}. Remove those columns before deleting this one or changing its type.</p>
+      )}
       {nameTaken && <p className="pop-warn">Another column is already named {trimmed}.</p>}
       {renamingDependent && !nameTaken && <p className="pop-warn">{deps.join(', ')} look for the name {col.name}; renaming it turns those off.</p>}
       {typeImpact && (typeImpact.invalid > 0 || typeImpact.rounded > 0) && (
@@ -150,6 +156,7 @@ export function ColumnPopover({ col, index, count, rows, stationKind, takenNames
         <button
           type="button"
           className="pop-btn danger"
+          disabled={dependents.length > 0}
           onClick={() => {
             if (deps.length && !confirmDelete) setConfirmDelete(true);
             else actions.remove();

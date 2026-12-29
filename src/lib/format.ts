@@ -1,4 +1,4 @@
-import type { Coverage, IndexType, Num, Significance, UnitSystem } from '../types';
+import type { BuiltInIndex, Coverage, ExtremeType, IndexType, Num, Significance, UnitSystem } from '../types';
 
 export const EN_DASH = '–';
 export const MINUS = '−';
@@ -93,11 +93,36 @@ export function ordinal(n: number): string {
   return `${tidy(n)}${ordinalSuffix(n)}`;
 }
 
-export const INDEX_ORDER: IndexType[] = ['hot', 'cold', 'prcp', 'heavy', 'storm5'];
+/** Compact, ordered runs of calendar years for coverage and trend exclusions. */
+export function yearRanges(years: number[]): string {
+  const ordered = [...new Set(years)].sort((a, b) => a - b);
+  const groups: string[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const start = ordered[i];
+    while (ordered[i + 1] === ordered[i] + 1) i++;
+    groups.push(start === ordered[i] ? String(start) : `${start}–${ordered[i]}`);
+  }
+  return groups.join(', ') || 'None';
+}
 
-export const INDEX_VARIABLE: Record<IndexType, 'TMAX' | 'TMIN' | 'PRCP'> = {
-  hot: 'TMAX',
-  cold: 'TMIN',
+export const EXTREMES: Record<ExtremeType, { label: string; variable: 'TMAX' | 'TMIN'; comparison: '>' | '<' }> = {
+  hot: { label: 'Hot Days', variable: 'TMAX', comparison: '>' },
+  warm_nights: { label: 'Warm Nights', variable: 'TMIN', comparison: '>' },
+  cold_days: { label: 'Cold Days', variable: 'TMAX', comparison: '<' },
+  cold: { label: 'Cold Nights', variable: 'TMIN', comparison: '<' },
+};
+export const EXTREME_ORDER = Object.keys(EXTREMES) as ExtremeType[];
+export const INDEX_ORDER: IndexType[] = [...EXTREME_ORDER, 'prcp', 'heavy', 'storm5', 'custom'];
+
+export function isExtreme(it: string): it is ExtremeType {
+  return Object.hasOwn(EXTREMES, it);
+}
+
+export const INDEX_VARIABLE: Record<BuiltInIndex, 'TMAX' | 'TMIN' | 'PRCP'> = {
+  hot: EXTREMES.hot.variable,
+  warm_nights: EXTREMES.warm_nights.variable,
+  cold_days: EXTREMES.cold_days.variable,
+  cold: EXTREMES.cold.variable,
   prcp: 'PRCP',
   heavy: 'PRCP',
   storm5: 'PRCP',

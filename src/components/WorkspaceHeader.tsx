@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useScope, useStore, type Tab } from '../state/store';
+import { qualityRange } from '../state/quality';
 import { EngineNotice } from './EngineNotice';
 import { preloadPlotly } from './PlotlyChart';
 
@@ -42,6 +43,7 @@ export function WorkspaceHeader({ shiftedStations }: { shiftedStations: Record<s
   const { state, dispatch } = useStore();
   const scope = useScope();
   const { settings, stations } = state;
+  const [qualityStart, qualityEnd] = qualityRange(scope, settings.tab);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Load the chart library while the first analysis runs, not after it.
@@ -113,7 +115,7 @@ export function WorkspaceHeader({ shiftedStations }: { shiftedStations: Record<s
                 className={`st-pill${selected === s.id ? ' active' : ''}`}
                 aria-pressed={selected === s.id}
                 onClick={() => dispatch({ type: 'select', id: s.id })}
-                title={shifted?.length ? `Possible ${shifted.join(', ')} shift in ${scope.yearStart}–${scope.yearEnd}` : undefined}
+                title={shifted?.length ? `Possible ${shifted.join(', ')} shift in ${qualityStart}–${qualityEnd}` : undefined}
               >
                 {shifted?.length ? (
                   <span className="st-warn-mark" aria-label="Possible homogeneity shift">

@@ -117,6 +117,7 @@ export interface PasteResult {
   changed: number;
   addedCount: number;
   invalid: number;
+  calculated: number;
   /** Clipboard rows past the end of a filtered view, which were not pasted. */
   hiddenRows: number;
   /** Clipboard columns past the last column, which were not pasted. */
@@ -145,6 +146,7 @@ export function applyPaste(params: {
   const multiCell = R.r1 > R.r0 || R.c1 > R.c0;
   const changes: { rowId: number; colKey: string; value: CellValue }[] = [];
   let invalid = 0;
+  let calculated = 0;
   let added: SheetRow[] = [];
   let hiddenRows = 0;
   let hiddenCols = 0;
@@ -158,6 +160,10 @@ export function applyPaste(params: {
       for (let c = R.c0; c <= R.c1; c++) {
         const col = cols[c];
         if (!col) continue;
+        if (col.formula) {
+          calculated++;
+          continue;
+        }
         const res = coerce(col.type, grid[0][0]);
         if (!res.ok) invalid++;
         else changes.push({ rowId: row.id, colKey: col.key, value: res.value });
@@ -168,8 +174,10 @@ export function applyPaste(params: {
     const c0 = R.c0;
     const needed = r0 + grid.length - view.length;
     if (needed > 0 && filter !== 'all') hiddenRows = needed;
-    hiddenCols = Math.max(0, c0 + grid.reduce((n, line) => Math.max(n, line.length), 0) - cols.length);
-    if (needed > 0 && filter === 'all') {
+    const endCol = c0 + grid.reduce((n, line) => Math.max(n, line.length), 0);
+    hiddenCols = Math.max(0, endCol - cols.length);
+    const writable = cols.slice(c0, endCol).some((c) => !c.formula);
+    if (needed > 0 && filter === 'all' && writable) {
       added = Array.from({ length: needed }, () => {
         const c: Record<string, CellValue> = {};
         for (const col of cols) c[col.key] = null;
@@ -183,6 +191,10 @@ export function applyPaste(params: {
       line.forEach((raw, j) => {
         const col = cols[c0 + j];
         if (!col) return;
+        if (col.formula) {
+          calculated++;
+          return;
+        }
         const res = coerce(col.type, raw);
         if (!res.ok) invalid++;
         else changes.push({ rowId: row.id, colKey: col.key, value: res.value });
@@ -217,5 +229,5 @@ export function applyPaste(params: {
     return diff ? { ...r, c: { ...r.c, ...m } } : r;
   });
 
-  return { nextRows, edited, nextRowId, changed, addedCount: added.length, invalid, hiddenRows, hiddenCols, nextSelection };
+  return { nextRows, edited, nextRowId, changed, addedCount: added.length, invalid, calculated, hiddenRows, hiddenCols, nextSelection };
 }

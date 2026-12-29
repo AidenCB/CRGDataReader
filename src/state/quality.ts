@@ -1,9 +1,14 @@
 import { createContext, useContext, useMemo } from 'react';
 import type { Homogeneity, QualityResult, UnitSystem } from '../types';
-import type { StationMeta } from './store';
+import type { Scope, StationMeta, Tab } from './store';
 import { scopeKey, useAnalyses, type AnalysisRequest, type AnalysisState } from './useAnalysis';
 
 export const HOMOG_VARIABLES = ['TMIN', 'TMAX', 'PRCP'] as const;
+
+/** Compared slopes and their station checks must describe the same years. */
+export function qualityRange(scope: Scope, tab: Tab): [number, number] {
+  return tab === 'trends' && scope.isCompare && scope.common ? scope.common : [scope.yearStart, scope.yearEnd];
+}
 
 export function dailyStations(stations: StationMeta[]): StationMeta[] {
   return stations.filter((s) => s.kind !== 'annual_series');
@@ -86,8 +91,9 @@ export function useQuality(): QualityAll {
 
 /** The detected break (if any) affecting a variable at a station. */
 export function shiftFor(q: QualityAll, stationId: string, variable: string): Homogeneity | null {
-  const d = q.byStation[stationId]?.data;
-  if (!d) return null;
+  const result = q.byStation[stationId];
+  const d = result?.data;
+  if (!d || result.stale) return null;
   const h = d.homogeneity_by_variable?.[variable]?.homogeneity ?? d.homogeneity_by_variable?.series?.homogeneity;
   return h?.shift_detected ? h : null;
 }

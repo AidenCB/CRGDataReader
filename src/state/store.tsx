@@ -1,5 +1,7 @@
 import { createContext, useContext, useMemo, type Dispatch, type ReactNode } from 'react';
-import type { CycleSeries, DateRange, HomogVariable, IndexType, Repair, SourceUnits, StationKind, UnitSystem } from '../types';
+import { INDEX_ORDER, isExtreme } from '../lib/format';
+import { recalculate } from './formulas';
+import type { CustomAggregation, CycleSeries, DateRange, ExtremeType, HomogVariable, IndexType, Repair, Season, SourceUnits, StationKind, UnitSystem } from '../types';
 import { HISTORY_LIMIT, type SheetDoc, type SheetSnapshot } from './sheet';
 
 export type Tab = 'quality' | 'sheet' | 'trends' | 'cycles';
@@ -36,6 +38,16 @@ export interface PrecipThreshold {
   unit: 'in' | 'mm';
 }
 
+export interface CustomIndexSettings {
+  column: string;
+  aggregation: CustomAggregation;
+  season: Season;
+  mode: 'fixed' | 'percentile';
+  percentile: number;
+  fixed: { value: number; unit: string | null };
+  base: { value: number; unit: '°F' | '°C' };
+}
+
 export interface Settings {
   tab: Tab;
   selected: string; // station id or 'all'
@@ -45,7 +57,9 @@ export interface Settings {
   yearEnd: number | null;
   units: UnitSystem;
   index: IndexType;
-  thresholds: { hot: number; cold: number; heavy: PrecipThreshold; storm5: PrecipThreshold };
+  lastExtreme: ExtremeType;
+  thresholds: Record<ExtremeType, number> & { heavy: PrecipThreshold; storm5: PrecipThreshold };
+  customIndex: CustomIndexSettings;
   layers: { annual: boolean; trend: boolean; gauss: boolean; resid: boolean };
   homogVar: HomogVariable;
   cycles: { index: IndexType; series: CycleSeries; arOrder: number | null; criterion: 'fpe' | 'aic' };
@@ -60,11 +74,44 @@ export const DEFAULT_SETTINGS: Settings = {
   yearEnd: null,
   units: 'imperial',
   index: 'hot',
-  thresholds: { hot: 95, cold: 5, heavy: { value: 1, unit: 'in' }, storm5: { value: 3, unit: 'in' } },
+  lastExtreme: 'hot',
+  thresholds: { hot: 95, warm_nights: 95, cold_days: 5, cold: 5, heavy: { value: 1, unit: 'in' }, storm5: { value: 3, unit: 'in' } },
+  customIndex: {
+    column: '', aggregation: 'mean', season: 'Annual', mode: 'fixed', percentile: 95,
+    fixed: { value: 0, unit: null }, base: { value: 65, unit: '°F' },
+  },
   layers: { annual: true, trend: true, gauss: true, resid: false },
   homogVar: 'TMIN',
   cycles: { index: 'hot', series: 'residuals', arOrder: null, criterion: 'fpe' },
 };
+
+type StoredOptions<T> = { [K in keyof T]?: T[K] extends object ? StoredOptions<T[K]> : T[K] };
+
+/** IndexedDB may contain only the fields supported when the session was written. */
+export function restoreSettings(saved: StoredOptions<Settings> | null): Settings {
+  const d = DEFAULT_SETTINGS;
+  const thresholds = saved?.thresholds;
+  const custom = saved?.customIndex;
+  const index = saved?.index && INDEX_ORDER.includes(saved.index) ? saved.index : d.index;
+  const cycleIndex = saved?.cycles?.index;
+  return {
+    ...d, ...saved, index,
+    tab: saved?.tab ?? d.tab,
+    lastExtreme: isExtreme(index) ? index : saved?.lastExtreme ?? d.lastExtreme,
+    thresholds: {
+      ...d.thresholds, ...thresholds,
+      heavy: { ...d.thresholds.heavy, ...thresholds?.heavy },
+      storm5: { ...d.thresholds.storm5, ...thresholds?.storm5 },
+    },
+    layers: { ...d.layers, ...saved?.layers },
+    cycles: { ...d.cycles, ...saved?.cycles, index: cycleIndex && INDEX_ORDER.includes(cycleIndex) ? cycleIndex : d.cycles.index },
+    customIndex: {
+      ...d.customIndex, ...custom,
+      fixed: { ...d.customIndex.fixed, ...custom?.fixed },
+      base: { ...d.customIndex.base, ...custom?.base },
+    },
+  };
+}
 
 export interface AppState {
   screen: 'import' | 'workspace';
@@ -81,7 +128,7 @@ export const INITIAL_STATE: AppState = {
 };
 
 export type Action =
-  | { type: 'restore'; stations: StationMeta[]; sheets: Record<string, SheetDoc>; settings: Settings }
+  | { type: 'restore'; stations: StationMeta[]; sheets: Record<string, SheetDoc>; settings: StoredOptions<Settings> | null }
   | { type: 'addStations'; stations: StationMeta[]; sheets: Record<string, SheetDoc> }
   | { type: 'removeStation'; id: string }
   | { type: 'renameStation'; id: string; name: string }
@@ -119,7 +166,7 @@ export function reducer(state: AppState, a: Action): AppState {
         ...state,
         stations: a.stations,
         sheets: a.sheets,
-        settings: settleSelection({ ...DEFAULT_SETTINGS, ...a.settings, tab: a.settings.tab ?? 'quality' }, a.stations),
+        settings: settleSelection(restoreSettings(a.settings), a.stations),
       };
     case 'addStations': {
       const stations = [...state.stations, ...a.stations];
@@ -141,8 +188,11 @@ export function reducer(state: AppState, a: Action): AppState {
       return { ...state, stations: state.stations.map((s) => (s.id === a.id ? { ...s, name: a.name } : s)) };
     case 'screen':
       return { ...state, screen: a.screen };
-    case 'settings':
-      return { ...state, settings: { ...state.settings, ...a.patch } };
+    case 'settings': {
+      const settings = { ...state.settings, ...a.patch };
+      if (a.patch.index && isExtreme(a.patch.index)) settings.lastExtreme = a.patch.index;
+      return { ...state, settings };
+    }
     case 'setTab': {
       const s = state.settings;
       if (a.tab === s.tab) return state;
@@ -168,7 +218,7 @@ export function reducer(state: AppState, a: Action): AppState {
         ...doc,
         past: [...doc.past, doc.current].slice(-HISTORY_LIMIT),
         future: [],
-        current: a.next,
+        current: recalculate(doc.current, a.next),
         nextRowId: a.nextRowId ?? doc.nextRowId,
         nextColId: a.nextColId ?? doc.nextColId,
       }));
