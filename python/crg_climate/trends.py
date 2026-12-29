@@ -9,9 +9,11 @@ and returns everything the trend view needs:
   2000), where ``r1`` is the lag-1 autocorrelation of the regression residuals.
 * **Mann-Kendall** trend test (Kendall's tau, S, z, p) plus the Hamed & Rao
   (1998) variance correction for autocorrelated data, and the **Theil-Sen**
-  slope (median of all pairwise slopes).
+  slope (median of all pairwise slopes). Both autocorrelation adjustments are
+  one-sided: they can raise a p-value but never lower it.
 * A **significance code**: ``"**"`` both tests p < 0.05, ``"*"`` Mann-Kendall
-  only, ``"†"`` linear only, ``"ns"`` neither.
+  only, ``"†"`` linear only, ``"ns"`` neither. ``significance`` uses the raw
+  p-values and ``significance_adjusted`` the autocorrelation-adjusted ones.
 * **Residuals** after removing the linear trend (for cycle analysis).
 * A **Gaussian low-pass** curve.
 
@@ -56,6 +58,7 @@ __all__ = [
     "theil_sen",
     "gaussian_lowpass",
     "significance_code",
+    "split_trends",
 ]
 
 
@@ -94,7 +97,8 @@ def linear_trend(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
     note = None
     if r1 > 0.2:
         note = (f"Residuals are autocorrelated (r1 = {r1:.2f}); effective sample size is about "
-                f"{n_eff:.0f} of {n}. Prefer the adjusted p-value.")
+                f"{n_eff:.0f} of {n}. " + ("Prefer the adjusted p-value." if p_adj is not None
+                                           else "That is too few for an adjusted p-value."))
     return {
         "slope_per_year": slope,
         "slope_per_decade": slope * 10.0,
@@ -160,6 +164,9 @@ def mann_kendall(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
     * Hamed-Rao: remove the Sen slope, rank the residuals, and inflate
       ``Var(S)`` by ``n/n* = 1 + 2/(n(n-1)(n-2)) Σ_k (n-k)(n-k-1)(n-k-2) ρ_k``
       using only rank autocorrelations ``ρ_k`` significant at ``alpha``.
+      The factor is never below 1: negative ``ρ_k``, often spurious at long
+      lags, would otherwise shrink ``Var(S)`` and make weak trends look
+      significant.
     """
     n = x.size
     if n < 4:
@@ -181,9 +188,8 @@ def mann_kendall(t: np.ndarray, x: np.ndarray, alpha: float = 0.05) -> Dict[str,
         for k in range(1, n - 2):
             if abs(rho[k]) > bound:
                 total += (n - k) * (n - k - 1) * (n - k - 2) * rho[k]
-        correction = 1 + 2.0 / (n * (n - 1) * (n - 2)) * total
-    var_mod = var_s * correction
-    z_mod = _z_from_s(s, var_mod) if var_mod > 0 else z
+        correction = max(1.0, 1 + 2.0 / (n * (n - 1) * (n - 2)) * total)
+    z_mod = _z_from_s(s, var_s * correction)
     p_mod = float(2 * normal_sf(abs(z_mod)))
     return {
         "S": s,
@@ -271,11 +277,15 @@ def analyze_trends(
         return {**base, "trend_line": [None] * grid_years.size, "residuals": [None] * grid_years.size,
                 "gaussian_smooth": [None] * grid_years.size, "interpolated_gap_years": [],
                 "stats": {"n": n, "n_total": int(grid_years.size), "significance": "ns",
+                          "significance_adjusted": "ns",
                           "note": "At least 4 valid years are needed for trend statistics."}}
 
     lin = linear_trend(t, x, alpha)
     mk = mann_kendall(t, x, alpha)
     code = significance_code(lin["p_value"], mk["p_value"], alpha)
+    # Without an adjusted linear p-value (n_eff <= 3) the years are too dependent
+    # to support a linear trend, so the raw p-value must not stand in for it.
+    code_adjusted = significance_code(lin["p_value_adjusted"], mk["p_value_modified"], alpha)
 
     trend_line = lin["slope_per_year"] * grid_years + lin["intercept"]
     residuals = np.where(ok, grid_vals - trend_line, np.nan)
@@ -291,6 +301,7 @@ def analyze_trends(
         "mann_kendall": mk,
         "sen_slope_per_decade": mk["sen_slope_per_decade"],
         "significance": code,
+        "significance_adjusted": code_adjusted,
         "significance_legend": {"**": "linear and Mann-Kendall p < 0.05", "*": "Mann-Kendall only",
                                 "†": "linear only", "ns": "not significant"},
         "gaussian": {"window": gaussian_window, "sigma": low["sigma"],
@@ -304,6 +315,28 @@ def analyze_trends(
         "interpolated_gap_years": low["interpolated_years"],
         "stats": _clean_stats(stats_out),
     }
+
+
+def split_trends(years: Sequence[Any], values: Sequence[Any], break_year: int, alpha: float = 0.05) -> Dict[str, Any]:
+    """Separate trends before ``break_year`` and from it onward.
+
+    Splits an annual series that is already computed, so nothing is adjusted and
+    any percentile cutoff behind the values is the same on both sides. Each side
+    is ``{"year_start", "year_end", "stats"}``, spanning its first to last valid
+    year (``None`` without any); ``stats`` is as in :func:`analyze_trends`.
+    """
+    grid_years, grid_vals = annual_grid(years, values)
+    ok = np.isfinite(grid_vals)
+
+    def side(where: np.ndarray) -> Dict[str, Any]:
+        t, x = grid_years[where & ok], grid_vals[where & ok]
+        if not t.size:
+            return {"year_start": None, "year_end": None,
+                    "stats": {"n": 0, "n_total": 0, "significance": "ns", "significance_adjusted": "ns"}}
+        return {"year_start": int(t[0]), "year_end": int(t[-1]),
+                "stats": analyze_trends(t.tolist(), x.tolist(), alpha=alpha)["stats"]}
+
+    return {"break_year": int(break_year), "before": side(grid_years < break_year), "after": side(grid_years >= break_year)}
 
 
 def _clean_stats(obj: Any) -> Any:

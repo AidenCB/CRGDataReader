@@ -149,6 +149,14 @@ describe('saved workspace compatibility', () => {
     expect(INITIAL_STATE.settings.thresholds.heavy.value).toBe(1);
   });
 
+  it('accounts for autocorrelation unless the saved workspace turned it off', () => {
+    const restored = (settings: { adjustAutocorr?: boolean }) =>
+      reducer(INITIAL_STATE, { type: 'restore', stations: [], sheets: {}, settings }).settings.adjustAutocorr;
+    expect(restored({})).toBe(true);
+    expect(restored({ adjustAutocorr: undefined })).toBe(true);
+    expect(restored({ adjustAutocorr: false })).toBe(false);
+  });
+
   it('restores all defaults when settings are absent and remembers the last extreme', () => {
     let state = reducer(INITIAL_STATE, { type: 'restore', stations: [], sheets: {}, settings: null });
     expect(state.settings).toEqual(INITIAL_STATE.settings);

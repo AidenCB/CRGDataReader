@@ -35,6 +35,7 @@ from crg_climate import (
     short_station_name,
     snht_critical_value,
     snht_test,
+    split_trends,
 )
 from crg_climate import worker_api
 
@@ -549,6 +550,73 @@ class TestTrends:
         assert mk["variance_correction"] > 1
         assert mk["p_value_modified"] > mk["p_value"]
 
+    def test_hamed_rao_never_loosens_the_test(self):
+        t = np.arange(60, dtype=float)
+        rng = np.random.default_rng(25)
+        alternating = 0.02 * t + np.where(t % 2 == 0, 1.0, -1.0) + rng.normal(0, 0.1, 60)
+        negative = np.zeros(60)
+        for i in range(1, 60):
+            negative[i] = -0.7 * negative[i - 1] + rng.normal()
+        for x in (alternating, negative + 0.02 * t, *rng.normal(0, 1, (50, 60))):
+            mk = mann_kendall(t, x)
+            assert mk["variance_correction"] >= 1
+            assert abs(mk["z_modified"]) <= abs(mk["z"])
+            assert mk["p_value_modified"] >= mk["p_value"]
+        # Negative autocorrelation leaves the raw result exactly as it was.
+        mk = mann_kendall(t, alternating)
+        assert mk["variance_correction"] == 1 and mk["p_value_modified"] == mk["p_value"]
+
+    def test_constant_series_is_not_significant(self):
+        mk = mann_kendall(np.arange(10.0), np.full(10, 3.0))
+        assert mk["p_value"] == mk["p_value_modified"] == 1
+
+    def test_adjusted_significance_is_stricter_for_red_noise(self):
+        from crg_climate import significance_code
+        rng = np.random.default_rng(26)
+        changed = 0
+        for _ in range(40):
+            x = np.zeros(85)
+            for i in range(1, 85):
+                x[i] = 0.7 * x[i - 1] + rng.normal()
+            s = analyze_trends(self.years.tolist(), x.tolist())["stats"]
+            lin, mk = s["linear"], s["mann_kendall"]
+            assert s["significance"] == significance_code(lin["p_value"], mk["p_value"])
+            assert s["significance_adjusted"] == significance_code(lin["p_value_adjusted"], mk["p_value_modified"])
+            changed += s["significance"] == "**" and s["significance_adjusted"] == "ns"
+        assert changed > 0
+
+    def test_missing_adjusted_p_is_not_replaced_by_the_raw_one(self):
+        # A smooth curve: strongly significant raw, but fewer than 3 independent years.
+        t = np.arange(40)
+        s = analyze_trends((1980 + t).tolist(), (t ** 2.0).tolist())["stats"]
+        assert s["linear"]["p_value"] < 0.001 and s["linear"]["p_value_adjusted"] is None
+        assert s["significance"] == "**"
+        assert s["significance_adjusted"] == "*"
+        assert "too few for an adjusted p-value" in s["linear"]["autocorrelation_note"]
+
+    def test_too_few_years_have_both_codes(self):
+        s = analyze_trends([2000, 2001, 2002], [1, 2, 3])["stats"]
+        assert s["significance"] == s["significance_adjusted"] == "ns"
+
+    def test_split_trends_match_each_side_on_its_own(self):
+        x = np.random.default_rng(27).normal(0, 1, self.years.size) + 5.0 * (self.years >= 1995)
+        values = [None if y in (1950, 1995) else float(v) for y, v in zip(self.years, x)]
+        out = split_trends(self.years.tolist(), values, 1995)
+        cut = 1995 - 1940
+        assert out["break_year"] == 1995
+        assert (out["before"]["year_start"], out["before"]["year_end"]) == (1940, 1994)
+        assert (out["after"]["year_start"], out["after"]["year_end"]) == (1996, 2024)  # 1995 has no value
+        for side, part in (("before", slice(None, cut)), ("after", slice(cut, None))):
+            alone = analyze_trends(self.years[part].tolist(), values[part])["stats"]
+            for k in ("n", "mean", "linear", "mann_kendall", "significance", "significance_adjusted"):
+                assert out[side]["stats"][k] == alone[k]
+
+    def test_split_trends_with_a_short_or_empty_side(self):
+        out = split_trends(self.years.tolist(), self.years.tolist(), 2022)
+        assert out["after"]["stats"]["n"] == 3 and "linear" not in out["after"]["stats"]
+        empty = split_trends([2000, 2001, 2002, 2003, 2004], [None, None, 1, 2, 3], 2002)["before"]
+        assert empty["year_start"] is None and empty["stats"]["n"] == 0
+
     def test_significance_codes(self):
         from crg_climate import significance_code
         assert significance_code(0.01, 0.01) == "**"
@@ -822,6 +890,21 @@ class TestWorkerApi:
         assert len(rows) == 4
         assert all(r["homogeneity_mode"] == "relative" for r in rows)
         assert {r["significance"] for r in rows} <= {"**", "*", "†", "ns"}
+        from crg_climate import significance_code
+        for r in rows:
+            assert r["significance"] == significance_code(r["linear_p"], r["mk_p"])
+            assert r["significance_adjusted"] == significance_code(r["linear_p_adjusted"], r["mk_p_modified"])
+            assert r["mk_p_modified"] >= r["mk_p"]
+
+    def test_split_trends_endpoint_uses_the_displayed_index(self, four_stations):
+        it = json.loads(worker_api.api_index_and_trends({"station_id": four_stations[0], "index_type": "hot"}))["result"]
+        index = it["index"]
+        res = json.loads(worker_api.api_split_trends({"years": index["years"], "values": index["values"],
+                                                      "break_year": index["years"][8]}))
+        assert res["ok"], res.get("error")
+        out = res["result"]
+        assert out["before"]["stats"]["n"] + out["after"]["stats"]["n"] == it["trends"]["stats"]["n"]
+        assert out["before"]["stats"]["linear"] and out["after"]["stats"]["significance_adjusted"]
 
     def test_nan_becomes_null_and_errors_are_reported(self):
         out = worker_api.api_cycles({"years": [2000, 2001, 2002], "values": [1.0, float("nan"), 2.0]})

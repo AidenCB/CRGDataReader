@@ -5,14 +5,16 @@ import { toCsv } from '../lib/csv';
 import { downloadText } from '../lib/download';
 import {
   autoDigits, EXTREMES, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
-  MINUS, ordinal, safeFileName, yearRanges,
+  MINUS, ordinal, safeFileName, SIG_TEXT, yearRanges,
 } from '../lib/format';
 import { customIssue, hasVariable, indexColumns, indexOptions, indexVariable } from '../state/indices';
 import { dailyStations, revisions, shiftFor, useQuality, type QualityAll } from '../state/quality';
 import { isSheetEdited } from '../state/sheet';
 import { useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis } from '../state/useAnalysis';
-import type { AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Significance } from '../types';
+import type {
+  AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Num, Significance, SplitTrendsResult, TrendSegment,
+} from '../types';
 import { CustomIndexBuilder, ThresholdControl } from './IndexControls';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
 
@@ -40,17 +42,50 @@ function yAxisTitle(it: AnyIndexType, unit: string | null, valueUnit: string | n
   return `Precipitation (${unit})`;
 }
 
+function AutocorrelationToggle() {
+  const { state, dispatch } = useStore();
+  return (
+    <label className="thresh-inline">
+      <input
+        type="checkbox"
+        checked={state.settings.adjustAutocorr}
+        onChange={(e) => dispatch({ type: 'settings', patch: { adjustAutocorr: e.target.checked } })}
+      />
+      Account for autocorrelation
+    </label>
+  );
+}
+
+/** The significance the user asked for. Both come with every result, so the toggle never recomputes. */
+function activeSig(r: { significance: Significance; significance_adjusted: Significance }, adjust: boolean): Significance {
+  return adjust ? r.significance_adjusted : r.significance;
+}
+
+/** The p-value in use, then the other one when it reads differently. */
+function pPair(raw: number, adjusted: Num, adjust: boolean): string {
+  if (adjusted === null) {
+    const missing = 'no adjusted p, too few independent years';
+    return adjust ? `${missing} (unadjusted ${pText(raw)})` : `${pText(raw)} (${missing})`;
+  }
+  if (fmtP(raw) === fmtP(adjusted) && (raw < 0.05) === (adjusted < 0.05)) return pText(adjust ? adjusted : raw);
+  return adjust ? `${pText(adjusted)} (unadjusted ${pText(raw)})` : `${pText(raw)} (autocorrelation-adjusted ${pText(adjusted)})`;
+}
+
 // ---------------------------------------------------------------------------
 // Single station
 // ---------------------------------------------------------------------------
 
-function sigSentence(sig: Significance): string {
+/** `rawSig` is what the unadjusted p-values say; an adjusted result can lose Mann-Kendall for a different reason. */
+function sigSentence(sig: Significance, rawSig: Significance): string {
   switch (sig) {
     case '**':
       return 'Both tests find this trend statistically significant (**).';
     case '*':
       return 'Mann-Kendall finds a significant monotonic trend (*), but the linear test does not reach p < 0.05.';
     case '†':
+      if (rawSig === '**') {
+        return 'The linear test is significant (†), but Mann-Kendall is not once autocorrelation is accounted for.';
+      }
       return 'The linear test is significant (†), but Mann-Kendall is not, so a few unusual years may be driving the fit.';
     default:
       return '';
@@ -67,6 +102,56 @@ function totalChange(it: AnyIndexType, slopePerYear: number, years: number, firs
   }
   const u = unit ? (it === 'prcp' ? `${unit}/yr` : unit) : '';
   return `${change >= 0 ? '+' : MINUS}${mag}${u ? ` ${u}` : ''} since ${firstYear}`;
+}
+
+function SegmentTrend({ name, segment, unit, adjust }: { name: string; segment: TrendSegment; unit: string | null; adjust: boolean }) {
+  const { year_start: first, year_end: last, stats } = segment;
+  const sig = activeSig(stats, adjust);
+  return (
+    <li>
+      {name}
+      {first !== null && ` (${first === last ? first : `${first}–${last}`})`}:{' '}
+      {stats.linear ? (
+        <>
+          <strong>
+            {fmtSigned(stats.linear.slope_per_decade, autoDigits(stats.linear.slope_per_decade))} {perDecadeUnit(unit)}
+          </strong>{' '}
+          (<span title={SIG_TEXT[sig]}>{sig}</span>, n = {stats.n})
+        </>
+      ) : (
+        `too few valid years for a trend (n = ${stats.n}, at least 4 needed)`
+      )}
+    </li>
+  );
+}
+
+/** Trends on each side of a break, split from the annual values already on screen. Nothing is adjusted. */
+function BreakComparison({ r, scope, breakYear, unit }: { r: IndexTrendsResult; scope: string; breakYear: number; unit: string | null }) {
+  const adjust = useStore().state.settings.adjustAutocorr;
+  const { years, values, cutoff, year_start, year_end } = r.index;
+  const res = useAnalysis<SplitTrendsResult>({
+    fn: 'api_split_trends',
+    payload: { years, values, break_year: breakYear },
+    scope: scopeKey('split', { of: scope, breakYear }),
+  });
+  if (res.error) return <p>Could not compare the years before and after the break: {res.error}</p>;
+  if (!res.data || res.stale) return <p>Comparing the years before and after the break…</p>;
+  return (
+    <>
+      <p>
+        <strong>Before vs. after break</strong>
+      </p>
+      <ul>
+        <SegmentTrend name={`Before ${breakYear}`} segment={res.data.before} unit={unit} adjust={adjust} />
+        <SegmentTrend name={`From ${breakYear}`} segment={res.data.after} unit={unit} adjust={adjust} />
+      </ul>
+      <p className="sec-note">
+        Values are as recorded, not adjusted. Shorter periods make a real trend harder to detect.
+        {cutoff?.mode === 'percentile' &&
+          ` Both sides use the ${year_start}–${year_end} percentile cutoff; analyzing one side only recalculates it for those years.`}
+      </p>
+    </>
+  );
 }
 
 function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
@@ -170,6 +255,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const notes: string[] = [];
   if (r) {
     const stats = r.trends.stats;
+    const sig = activeSig(stats, s.adjustAutocorr);
     const lin = stats.linear;
     const mk = stats.mann_kendall;
     const unit = it === 'annual_series' ? valueUnit : r.index.unit;
@@ -181,7 +267,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       const d = autoDigits(slope);
       const first = validYears[0];
       const last = validYears[validYears.length - 1];
-      if (stats.significance === 'ns') {
+      if (sig === 'ns') {
         lead = (
           <p className="stat-lead">
             {label} at {st.name} showed <strong>no clear trend</strong> over {first}–{last} (fitted slope {fmtSigned(slope, d)} {perDecadeUnit(unit)}, within normal
@@ -195,15 +281,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             <strong>
               {Math.abs(slope).toFixed(d)} {perDecadeUnit(unit)}
             </strong>{' '}
-            ({totalChange(it, lin.slope_per_year, last - first, first, unit)}). {sigSentence(stats.significance)}
+            ({totalChange(it, lin.slope_per_year, last - first, first, unit)}). {sigSentence(sig, stats.significance)}
           </p>
         );
       }
-      const adj = lin.p_value_adjusted !== null && fmtP(lin.p_value_adjusted) !== fmtP(lin.p_value) ? ` (autocorrelation-adjusted ${pText(lin.p_value_adjusted)})` : '';
-      const modified = mk.p_value_modified != null && mk.p_value_modified !== mk.p_value
-        ? `, modified ${pText(mk.p_value_modified)}` : '';
       cite =
-        `Linear t-test ${pText(lin.p_value)}${adj} · Mann-Kendall τ = ${fmtSigned(mk.tau, 2)} (${pText(mk.p_value)}${modified}) · ` +
+        `Linear t-test ${pPair(lin.p_value, lin.p_value_adjusted, s.adjustAutocorr)} · ` +
+        `Mann-Kendall τ = ${fmtSigned(mk.tau, 2)}, ${pPair(mk.p_value, mk.p_value_modified, s.adjustAutocorr)} · ` +
         `Sen slope ${fmtSigned(mk.sen_slope_per_decade, autoDigits(mk.sen_slope_per_decade))} ${perDecadeUnit(unit)} · n = ${stats.n} yrs` +
         (edited ? ' · includes manual edits' : '');
     }
@@ -260,6 +344,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             </label>
           ))}
         </div>
+        <AutocorrelationToggle />
       </div>
 
       {res.error ? (
@@ -291,7 +376,17 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           Caution: {st.name} has a possible {shift.break_year} step shift in {it === 'annual_series' ? 'this series' : variable} (see Data &amp; Quality).
           The trend size may include a non-climatic jump.
           {shift.mode === 'single' && ' This was a single-station test, which a steady long-term trend can also trigger.'}
+          {r && shift.break_year !== null && (
+            <div className="break-split">
+              <BreakComparison r={r} scope={req.scope} breakYear={shift.break_year} unit={it === 'annual_series' ? valueUnit : r.index.unit} />
+            </div>
+          )}
           <div className="warn-actions">
+            {shift.break_year !== null && shift.break_year - scope.yearStart >= 4 && (
+              <button type="button" className="btn-outline sm" onClick={() => dispatch({ type: 'settings', patch: { yearStart: scope.yearStart, yearEnd: shift.break_year! - 1 } })}>
+                Analyze {scope.yearStart}–{shift.break_year - 1} only
+              </button>
+            )}
             <button type="button" className="btn-outline sm" onClick={() => dispatch({ type: 'settings', patch: { yearStart: shift.break_year, yearEnd: scope.yearEnd } })}>
               Analyze {shift.break_year}–{scope.yearEnd} only
             </button>
@@ -308,15 +403,24 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         <summary>About these tests &amp; definitions</summary>
         <div className="details-body">
           <p>
-            <strong>Linear t-test</strong> fits a least-squares line and tests whether its slope differs from zero (p &lt; 0.05). When year-to-year values are
-            autocorrelated, an adjusted p-value uses the effective sample size.
+            <strong>Linear t-test</strong> fits a least-squares line and tests whether its slope differs from zero (p &lt; 0.05).
           </p>
           <p>
             <strong>Mann-Kendall (τ)</strong> tests for a steady rise or fall without assuming a straight line or normal data; the <strong>Theil-Sen</strong> slope is
-            the median of all pairwise slopes. The modified p-value accounts for serial correlation.
+            the median of all pairwise slopes.
           </p>
           <p>
-            Significance markers use the raw p-values. <strong>**</strong> both tests p &lt; 0.05 · <strong>*</strong> Mann-Kendall only · <strong>†</strong> linear test
+            <strong>Autocorrelation</strong> means neighboring years resemble each other, so a record holds less independent evidence than its number of
+            years suggests. With <em>Account for autocorrelation</em> on, both p-values allow for this. The linear test adjusts smoothly, using the
+            correlation between consecutive years (lag 1) to estimate how many independent years there are. Mann-Kendall uses the{' '}
+            <strong>Hamed-Rao</strong> correction, which counts only rank autocorrelations beyond the 95% threshold, so its p-value often does not change.
+          </p>
+          <p>
+            The adjustment is one-sided. It can only make a test stricter, when years are positively autocorrelated, and never makes a trend look more
+            significant. Turn it off to use the raw p-values, for example to check the linear test against Excel or SciPy.
+          </p>
+          <p>
+            Significance markers use the p-values listed first below the chart. <strong>**</strong> both tests p &lt; 0.05 · <strong>*</strong> Mann-Kendall only · <strong>†</strong> linear test
             only · <strong>ns</strong> no clear trend.
           </p>
           <p>
@@ -415,7 +519,7 @@ function CompareTrends({ it }: { it: IndexType }) {
         name: SUBJECT[t],
         y: rs.map((r) => names.get(r.station_id) ?? r.station_name),
         x: rs.map((r) => r.slope_per_decade),
-        text: rs.map((r) => r.significance),
+        text: rs.map((r) => activeSig(r, s.adjustAutocorr)),
         textposition: 'outside',
         cliponaxis: false,
         textfont: { size: 11, color: C.ink },
@@ -443,35 +547,40 @@ function CompareTrends({ it }: { it: IndexType }) {
         yaxis: axis({ autorange: 'reversed', showgrid: false, categoryorder: 'array', categoryarray: stationsY }),
       }),
     };
-  }, [types.join(','), JSON.stringify(rows.map((r) => [r.station_id, r.index_type, r.slope_per_decade, r.significance, r.unit])), [...names].join()]);
+  }, [types.join(','), JSON.stringify(rows.map((r) => [r.station_id, r.index_type, r.slope_per_decade, r.significance, r.significance_adjusted, r.unit])), [...names].join(), s.adjustAutocorr]);
 
   if (!daily.length) return <p className="info-note">Compare All works with daily station files. The loaded stations are annual series.</p>;
   if (!common) return <p className="info-note">The loaded stations have no complete years in common within {scope.yearStart}–{scope.yearEnd}.</p>;
 
   const exportCsv = () => {
+    // The p-values in use come first; both sets are always exported.
+    const raw = ['Linear p', 'Mann-Kendall p', 'Significance'];
+    const adjusted = ['Adjusted linear p', 'Modified Mann-Kendall p', 'Adjusted significance'];
+    const inOrder = <T,>(rawCells: T[], adjustedCells: T[]) =>
+      s.adjustAutocorr ? [...adjustedCells, ...rawCells] : [...rawCells, ...adjustedCells];
     const header = ['Station', 'Index', 'Unit', 'Cutoff', 'Cutoff unit', 'Slope per decade', 'Sen slope per decade',
-      'Mann-Kendall tau', 'Linear p', 'Adjusted linear p', 'Mann-Kendall p', 'Modified Mann-Kendall p',
-      'Significance', 'Years', 'Homogeneity'];
+      'Mann-Kendall tau', ...inOrder(raw, adjusted), 'Years', 'Homogeneity'];
     const body = rows.map((r) => [
       names.get(r.station_id) ?? r.station_name, r.label, r.unit, r.cutoff_value, r.cutoff_unit, r.slope_per_decade,
-      r.sen_slope_per_decade, r.mk_tau, r.linear_p, r.linear_p_adjusted, r.mk_p, r.mk_p_modified, r.significance, r.n, check(r),
+      r.sen_slope_per_decade, r.mk_tau,
+      ...inOrder<string | Num>([r.linear_p, r.mk_p, r.significance], [r.linear_p_adjusted, r.mk_p_modified, r.significance_adjusted]),
+      r.n, check(r),
     ]);
     downloadText(safeFileName(`compare_${types.join('-')}_${common[0]}-${common[1]}`) + '.csv', toCsv(header, body), 'text/csv');
   };
 
   return (
     <>
-      {it !== 'custom' && (
-        <div className="controls-row">
-          <ThresholdControl it={it} cutoff={null} />
-          {isExtreme(it) && (
-            <label className="thresh-inline">
-              <input type="checkbox" checked={allExtremes} onChange={(e) => setAllExtremes(e.target.checked)} />
-              Show all four extremes
-            </label>
-          )}
-        </div>
-      )}
+      <div className="controls-row">
+        {it !== 'custom' && <ThresholdControl it={it} cutoff={null} />}
+        {isExtreme(it) && (
+          <label className="thresh-inline">
+            <input type="checkbox" checked={allExtremes} onChange={(e) => setAllExtremes(e.target.checked)} />
+            Show all four extremes
+          </label>
+        )}
+        <AutocorrelationToggle />
+      </div>
       {error ? (
         <div className="inline-error" role="alert">
           <span>Could not compare stations: {error}</span>
@@ -499,8 +608,8 @@ function CompareTrends({ it }: { it: IndexType }) {
               <th className="num">Slope / decade</th>
               <th className="num">Sen slope</th>
               <th className="num">Mann-Kendall τ</th>
-              <th className="num">Linear p</th>
-              <th className="num">MK p</th>
+              <th className="num">{s.adjustAutocorr ? 'Linear p (adj.)' : 'Linear p'}</th>
+              <th className="num">{s.adjustAutocorr ? 'MK p (adj.)' : 'MK p'}</th>
               <th>Sig.</th>
               <th>Homogeneity</th>
             </tr>
@@ -524,9 +633,9 @@ function CompareTrends({ it }: { it: IndexType }) {
                   </td>
                   <td className="num">{fmtSigned(r.sen_slope_per_decade, autoDigits(r.sen_slope_per_decade ?? 0))}</td>
                   <td className="num">{fmtSigned(r.mk_tau, 2)}</td>
-                  <td className="num">{fmtP(r.linear_p)}</td>
-                  <td className="num">{fmtP(r.mk_p)}</td>
-                  <td>{r.significance}</td>
+                  <td className="num">{fmtP(s.adjustAutocorr ? r.linear_p_adjusted : r.linear_p)}</td>
+                  <td className="num">{fmtP(s.adjustAutocorr ? r.mk_p_modified : r.mk_p)}</td>
+                  <td>{activeSig(r, s.adjustAutocorr)}</td>
                   <td className={homogeneity.startsWith('Possible') ? 'amber-text' : 'muted'}>{homogeneity}</td>
                 </tr>
               );
@@ -535,7 +644,8 @@ function CompareTrends({ it }: { it: IndexType }) {
         </table>
       </div>
       <p className="stat-cite" style={{ marginTop: 10, marginBottom: 0 }}>
-        ** both linear t-test &amp; Mann-Kendall (p &lt; 0.05) · * Mann-Kendall only · † linear only · ns not significant
+        ** both linear t-test &amp; Mann-Kendall (p &lt; 0.05) · * Mann-Kendall only · † linear only · ns not significant ·{' '}
+        {s.adjustAutocorr ? 'p-values account for autocorrelation' : 'raw p-values, not adjusted for autocorrelation'}
       </p>
       <div className="action-footer">
         <div className="btn-group">

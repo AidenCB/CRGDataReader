@@ -28,7 +28,8 @@ DataReader website, so prefer them to writing your own trend, spectral or homoge
 
 Start with list_data_files, then inspect_file. Before reporting a trend, run check_quality: station moves and \
 instrument changes can look like climate change. When you report a result, include the period, the cutoff and its \
-baseline, the excluded years, and both p-values.
+baseline, the excluded years, and both p-values. significance uses the raw p-values; prefer significance_adjusted, \
+which accounts for autocorrelation between years.
 
 For runs of consecutive hot, dry or air-mass days, use analyze_spells. Daily air-mass files (.cal3) belong in its \
 air_mass_file, not in the other tools.
@@ -352,6 +353,7 @@ def build_server(folder: DataFolder) -> MCPServer:
             "mann_kendall": _pick(stats.get("mann_kendall"), "sen_slope_per_decade", "tau", "p_value",
                                   "p_value_modified"),
             "significance": stats["significance"],
+            "significance_adjusted": stats["significance_adjusted"],
             "significance_legend": stats.get("significance_legend"),
             "note": stats.get("note"),
         }

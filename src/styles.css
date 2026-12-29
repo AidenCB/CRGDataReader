@@ -430,6 +430,9 @@ details.plain-details[open] > summary::before { content: "▾"; }
   padding: 9px 12px;
   margin-bottom: 8px;
 }
+.break-split { margin-top: 7px; font-variant-numeric: tabular-nums; }
+.break-split p { margin: 0; }
+.break-split ul { margin: 2px 0; padding-left: 18px; }
 .warn-actions { margin-top: 7px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .stat-cite { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin: 0 0 10px 0; }
 .chart-slot { margin: 8px 0 10px; position: relative; }

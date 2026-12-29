@@ -183,6 +183,9 @@ async def test_trend_matches_the_engine_and_skips_the_partial_year(client, data)
     linear = direct["trends"]["stats"]["linear"]
     assert out["linear"]["slope_per_decade"] == pytest.approx(linear["slope_per_decade"], rel=1e-4)
     assert out["linear"]["p_value"] == pytest.approx(linear["p_value"], rel=1e-4)
+    for key in ("significance", "significance_adjusted"):
+        assert out[key] == direct["trends"]["stats"][key]
+    assert out["mann_kendall"]["p_value_modified"] >= out["mann_kendall"]["p_value"]
     assert [r[1] for r in out["annual"]["rows"]] == direct["trends"]["values"]
 
 
@@ -276,6 +279,7 @@ async def test_extremes_keep_legacy_cold_nights_and_use_new_indices_in_all_tools
                           threshold=32, threshold_kind="absolute")
     assert len(comparison["stations"]) == 2
     assert all("TMAX < 32" in r["label"] for r in comparison["stations"])
+    assert all({"mk_p_modified", "significance", "significance_adjusted"} <= set(r) for r in comparison["stations"])
 
 
 @pytest.mark.anyio

@@ -199,7 +199,10 @@ export interface TrendStats {
   std?: number;
   linear?: LinearStats;
   mann_kendall?: MannKendallStats;
+  /** From the raw p-values. */
   significance: Significance;
+  /** From the autocorrelation-adjusted p-values. */
+  significance_adjusted: Significance;
   gaussian?: { window: number; sigma: number; formula: string };
   note?: string;
 }
@@ -220,6 +223,18 @@ export interface IndexTrendsResult {
   index: IndexResult;
   trends: TrendsResult;
   homogeneity: Homogeneity;
+}
+
+export interface TrendSegment {
+  year_start: number | null;
+  year_end: number | null;
+  stats: TrendStats;
+}
+
+export interface SplitTrendsResult {
+  break_year: number;
+  before: TrendSegment;
+  after: TrendSegment;
 }
 
 export interface MesaPeak {
@@ -282,6 +297,7 @@ export interface CompareRow {
   mk_p: Num;
   mk_p_modified: Num;
   significance: Significance;
+  significance_adjusted: Significance;
   homogeneity_mode: string;
   shift_detected: boolean;
   break_year: number | null;

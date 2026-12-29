@@ -280,6 +280,29 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
           </p>
         </div>
       </details>
+      <details className="plain-details">
+        <summary>Why doesn’t DataReader auto-adjust breaks?</summary>
+        <div className="details-body">
+          <p>
+            Adjusting a record for a confirmed instrument or site change is called <strong>homogenization</strong>. It is real climate science, not
+            falsifying data, <strong>when</strong> it rests on the station’s documented history and on methods that treat seasons and extremes separately.
+          </p>
+          <p>
+            A one-click offset is not that. Instrument changes often affect summer and winter by very different amounts, so adding one number to
+            every day can <strong>create false trends in extreme days</strong>. Rain cannot be shifted this way at all: it would turn dry days wet and
+            move storms across their thresholds.
+          </p>
+          <p>
+            Subtracting the difference between the before and after averages can also <strong>remove real change</strong>, such as climate warming or
+            the growth of a local urban heat island.
+          </p>
+          <p>
+            <strong>What to do instead:</strong> check the station’s history for a move or instrument change. Compare the trends before and after the
+            break in Climate Trends, or analyze only the years after it. For adjusted long-term mean temperatures, use a homogenized monthly dataset
+            such as <strong>NOAA GHCNm v4</strong>; average it to one value per year and DataReader can import it as an annual series.
+          </p>
+        </div>
+      </details>
     </>
   );
 }

@@ -28,7 +28,7 @@ from .noaa import parse_delimited_text
 from .quality import BREAK_YEAR_TOLERANCE, compute_coverage, homogeneity_check
 from .spectral import compute_mesa
 from .spells import compute_spells, parse_air_mass_text
-from .trends import analyze_trends
+from .trends import analyze_trends, split_trends
 from .wavelet import compute_morlet_cwt
 
 __all__ = [
@@ -36,6 +36,7 @@ __all__ = [
     "api_commit_preview",
     "api_quality",
     "api_index_and_trends",
+    "api_split_trends",
     "api_cycles",
     "api_spells",
     "api_compare_all",
@@ -447,6 +448,14 @@ def api_index_and_trends(p: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @_endpoint
+def api_split_trends(p: Dict[str, Any]) -> Dict[str, Any]:
+    """Trends before and after a break. Payload: ``{years, values, break_year,
+    alpha?}``, with the annual values of :func:`api_index_and_trends`. See
+    :func:`crg_climate.trends.split_trends`."""
+    return split_trends(p["years"], p["values"], p["break_year"], **{k: p[k] for k in ("alpha",) if p.get(k) is not None})
+
+
+@_endpoint
 def api_cycles(p: Dict[str, Any]) -> Dict[str, Any]:
     """MESA + wavelet. Payload: either ``{years, values}`` or the
     ``api_index_and_trends`` inputs plus ``series: "residuals" | "gaussian" |
@@ -559,6 +568,7 @@ def api_compare_all(p: Dict[str, Any]) -> Dict[str, Any]:
                 "mk_p": mk.get("p_value"),
                 "mk_p_modified": mk.get("p_value_modified"),
                 "significance": s.get("significance"),
+                "significance_adjusted": s.get("significance_adjusted"),
                 "homogeneity_mode": hom.get("mode"),
                 "shift_detected": hom.get("shift_detected"),
                 "break_year": hom.get("break_year"),

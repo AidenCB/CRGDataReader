@@ -32,7 +32,7 @@ type Job = Extract<ToWorker, { type: 'call' }>;
  * Calls that leave the engine's stations unchanged, given station ids rather
  * than inline station objects. Nothing is reordered across any other call.
  */
-const READ_ONLY = new Set(['api_quality', 'api_index_and_trends', 'api_cycles', 'api_compare_all']);
+const READ_ONLY = new Set(['api_quality', 'api_index_and_trends', 'api_split_trends', 'api_cycles', 'api_compare_all']);
 
 const queue: Job[] = [];
 const cancelled = new Set<number>();

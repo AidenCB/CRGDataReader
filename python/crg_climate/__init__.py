@@ -20,7 +20,7 @@ from .noaa import infer_source_units, parse_date, parse_delimited_text, short_st
 from .quality import compute_coverage, homogeneity_check, pettitt_test, snht_critical_value, snht_test
 from .spells import compute_spells, parse_air_mass_text, spell_days
 from .spectral import burg, compute_mesa
-from .trends import analyze_trends, gaussian_lowpass, linear_trend, mann_kendall, significance_code, theil_sen
+from .trends import analyze_trends, gaussian_lowpass, linear_trend, mann_kendall, significance_code, split_trends, theil_sen
 from .wavelet import compute_morlet_cwt, morlet_flambda
 
 __version__ = "0.1.0"
@@ -47,6 +47,7 @@ __all__ = [
     "theil_sen",
     "gaussian_lowpass",
     "significance_code",
+    "split_trends",
     "compute_spells",
     "parse_air_mass_text",
     "spell_days",

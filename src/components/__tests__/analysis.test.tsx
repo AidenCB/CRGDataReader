@@ -81,16 +81,24 @@ function fixture(fn: string, p: Record<string, unknown>) {
     },
   };
   if (fn === 'api_compare_all') return {
-    rows: [{ station_id: 'A', index_type: (p.index_types as string[])[0], label: 'Compared', n: 12, slope_per_decade: 2, unit: 'days' }],
+    rows: [{ station_id: 'A', index_type: (p.index_types as string[])[0], label: 'Compared', n: 12, slope_per_decade: 2, unit: 'days',
+      linear_p: 0.01, linear_p_adjusted: 0.02, mk_p: 0.03, mk_p_modified: 0.09, significance: '**', significance_adjusted: '†' }],
     errors: [],
+  };
+  if (fn === 'api_split_trends') return {
+    break_year: p.break_year,
+    before: { year_start: 1980, year_end: 2000, stats: {
+      n: 20, significance: '**', significance_adjusted: 'ns', linear: { slope_per_decade: 1.5 },
+    } },
+    after: { year_start: 2001, year_end: 2002, stats: { n: 2, significance: 'ns', significance_adjusted: 'ns' } },
   };
   if (fn === 'api_cycles') return { series: { years, values }, errors: {} };
   return {
-    index: { label: 'Annual mean of Range', excluded_years: [], notes: [], variable: 'Range', cutoff_value: null },
+    index: { label: 'Annual mean of Range', years, values, excluded_years: [], notes: [], variable: 'Range', cutoff_value: null, cutoff: { mode: 'percentile' }, year_start: 1980, year_end: 2020 },
     trends: {
       years, values, residuals: values, trend_line: values, gaussian_smooth: values,
       stats: {
-        n: 4, significance: '**',
+        n: 4, significance: '**', significance_adjusted: '†',
         linear: { slope_per_decade: 2, slope_per_year: 0.2, p_value: 0.01, p_value_adjusted: 0.02 },
         mann_kendall: { p_value: 0.03, p_value_modified: 0.09, tau: 0.5, sen_slope_per_decade: 1 },
       },
@@ -138,13 +146,93 @@ describe('data quality', () => {
   });
 });
 
+describe('autocorrelation setting', () => {
+  const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Account for autocorrelation' });
+
+  it('is on by default and switches the summary and citation without recomputing', async () => {
+    show({ tab: 'trends' });
+    await screen.findByText(/not once autocorrelation is accounted for/);
+    expect(toggle().checked).toBe(true);
+    expect(screen.getByText(/Linear t-test/, { selector: '.stat-cite' }).textContent)
+      .toMatch(/Linear t-test p = 0\.02 \(unadjusted p = 0\.01\) · Mann-Kendall τ = \+0\.50, p = 0\.09 \(unadjusted p = 0\.03\)/);
+    await screen.findByText(/^Before 2001/);
+    const calls = vi.mocked(climate.call).mock.calls.length;
+    fireEvent.click(toggle());
+    expect(screen.getByText(/Both tests find this trend statistically significant/)).toBeTruthy();
+    expect(screen.getByText(/Linear t-test/, { selector: '.stat-cite' }).textContent)
+      .toMatch(/Linear t-test p = 0\.01 \(autocorrelation-adjusted p = 0\.02\) · Mann-Kendall τ = \+0\.50, p = 0\.03 \(auto/);
+    expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
+  });
+
+  it('switches Compare All labels, table and CSV order without recomputing', async () => {
+    show({ tab: 'trends', selected: 'all' });
+    const row = (await screen.findByText('No shift detected')).closest('tr')!;
+    const bars = () => JSON.parse(screen.getByRole('img').dataset.traces!)[0].text;
+    const csvHeader = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+      return vi.mocked(downloadText).mock.calls.at(-1)![1];
+    };
+    expect(bars()).toEqual(['†']);
+    expect(row.textContent).toContain('0.020.09†');
+    expect(csvHeader()).toContain('Adjusted linear p,Modified Mann-Kendall p,Adjusted significance,Linear p,Mann-Kendall p,Significance');
+    const calls = vi.mocked(climate.call).mock.calls.length;
+    fireEvent.click(toggle());
+    expect(bars()).toEqual(['**']);
+    expect(row.textContent).toContain('0.010.03**');
+    expect(csvHeader()).toContain('Linear p,Mann-Kendall p,Significance,Adjusted linear p');
+    expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
+  });
+
+  it('is offered for a custom index in Compare All too', () => {
+    show({ tab: 'trends', selected: 'all', index: 'custom', customIndex: { ...INITIAL_STATE.settings.customIndex, column: 'Range' } });
+    expect(toggle().checked).toBe(true);
+  });
+});
+
+describe('before and after a break', () => {
+  it('splits the displayed values, follows the autocorrelation setting and says when a side is too short', async () => {
+    show({ tab: 'trends' });
+    const before = await screen.findByText(/^Before 2001/);
+    expect(before.textContent).toBe('Before 2001 (1980–2000): +1.5 per decade (ns, n = 20)');
+    expect(screen.getByText(/^From 2001/).textContent)
+      .toBe('From 2001 (2001–2002): too few valid years for a trend (n = 2, at least 4 needed)');
+    expect(payloads('api_split_trends')).toEqual([
+      { years: [1998, 1999, 2000, 2001, 2002], values: [10, 9, null, 6, 5], break_year: 2001 },
+    ]);
+    expect(screen.getByText(/Both sides use the 1980–2020 percentile cutoff/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Account for autocorrelation'));
+    expect(before.textContent).toContain('(**, n = 20)');
+    // Showing the comparison leaves the workspace years alone; the buttons change them.
+    expect(payloads('api_index_and_trends')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Analyze 2001–2020 only' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze 1980–2000 only' }));
+    await waitFor(() => expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ year_start: 1980, year_end: 2000 }));
+  });
+
+  it('is absent without a detected break', async () => {
+    show({ tab: 'trends', yearStart: 1985 });
+    await screen.findByText(/Linear t-test/, { selector: '.stat-cite' });
+    expect(screen.queryByText('Before vs. after break')).toBeNull();
+    expect(payloads('api_split_trends')).toHaveLength(0);
+  });
+});
+
+describe('homogeneity explanations', () => {
+  it('explains why breaks are not adjusted in its own section, right below the definition', async () => {
+    show({ tab: 'quality' });
+    const definition = (await screen.findByText('What is homogeneity?')).closest('details')!;
+    const why = screen.getByText('Why doesn’t DataReader auto-adjust breaks?').closest('details')!;
+    expect(definition.nextElementSibling).toBe(why);
+    expect(definition.contains(why)).toBe(false);
+    expect(why.textContent).toContain('NOAA GHCNm v4');
+  });
+});
+
 describe('daily analysis views', () => {
-  it('keeps one temperature tab and passes independent thresholds, with modified p alongside raw significance', async () => {
+  it('keeps one temperature tab and passes independent thresholds', async () => {
     show({ tab: 'trends' });
     expect(screen.getAllByRole('tab')).toHaveLength(5);
     expect(screen.getByRole('tab', { name: 'Temperature Extremes' }).getAttribute('aria-selected')).toBe('true');
-    await screen.findByText(/modified p = 0.09/);
-    expect(screen.getByText(/Both tests find this trend statistically significant/)).toBeTruthy();
     for (const [index, expression, threshold] of [
       ['warm_nights', 'TMIN >', 95], ['cold_days', 'TMAX <', 5], ['cold', 'TMIN <', 5], ['hot', 'TMAX >', 95],
     ] as const) {
