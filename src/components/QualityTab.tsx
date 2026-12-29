@@ -1,11 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
-import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
+import { axis, baseLayout, C, CHART_HEIGHT, yHeader } from '../lib/chartTheme';
 import { fmtPct, fmtSigned, fmtNum, autoDigits, partialYearNotes, pText, yearRanges, fmtInt } from '../lib/format';
 import { HOMOG_VARIABLES, useQuality } from '../state/quality';
-import { useScope, useStore, type StationMeta } from '../state/store';
+import { seriesColumn } from '../state/indices';
+import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
 import { isSheetEdited } from '../state/sheet';
 import type { AnnualSeries, Coverage, CoverageVariable, Homogeneity, HomogVariable, QualityResult } from '../types';
+import { SeriesControls } from './IndexControls';
 import { NoteList } from './NoteList';
 import { PlotlyChart } from './PlotlyChart';
 
@@ -30,6 +32,7 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
   if (!record.length) return <p className="info-note">This station has no record in the selected years.</p>;
   const first = record[0].year;
   const last = record[record.length - 1].year;
+  const period = coverage.period ?? 'days';
   return (
     <>
       <div className="table-scroll">
@@ -49,7 +52,7 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
               return (
                 <tr key={name}>
                   <th scope="row">{name}</th>
-                  <td className="num" title={`${fmtInt(v.observed_days)} of ${fmtInt(v.record_days)} days observed`}>{completeness(v)}</td>
+                  <td className="num" title={`${fmtInt(v.observed_days)} of ${fmtInt(v.record_days)} ${period} observed`}>{completeness(v)}</td>
                   <td className="num">{v.valid_year_count} of {record.length}</td>
                   <td className={excluded.length ? undefined : 'muted'}>{yearRanges(excluded)}</td>
                 </tr>
@@ -59,16 +62,18 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
         </table>
       </div>
       <p className="sec-note">
-        Completeness counts observed days within this station’s record in {first}–{last}.
-        A valid year needs observations on at least {fmtPct(coverage.min_valid_fraction * 100, 0)} of all calendar days.
+        Completeness counts observed {period} within this station’s record in {first}–{last}.{' '}
+        {period === 'months'
+          ? 'A valid year needs at least 10 of its 12 months.'
+          : `A valid year needs observations on at least ${fmtPct(coverage.min_valid_fraction * 100, 0)} of all calendar days.`}
       </p>
     </>
   );
 }
 
-function unitLabel(series: AnnualSeries): string {
-  if (!series.unit) return series.label;
-  return series.aggregate === 'total' ? `${series.unit}/yr` : series.unit;
+function headerText(series: AnnualSeries, difference: boolean): string {
+  const unit = series.unit && series.aggregate === 'total' ? `${series.unit}/yr` : series.unit;
+  return `${difference ? 'Difference' : series.label}${unit ? ` (${unit})` : ''}`;
 }
 
 function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: AnnualSeries; hom: Homogeneity; yearStart: number; yearEnd: number; stale: boolean }) {
@@ -88,8 +93,8 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
         x: xs,
         y: ys,
         name: label,
-        line: { color: C.maroon, width: 1.5 },
-        marker: { color: C.maroon, size: 5, symbol: 'square' },
+        line: { color: C.maroon, width: 1.9 },
+        marker: { color: C.maroon, size: 6, symbol: 'square' },
         connectgaps: false,
         hovertemplate: `%{x}: %{y:.2f} ${series.unit ?? ''}<extra></extra>`,
       },
@@ -113,11 +118,11 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
           x: [first, b - 0.5, b - 0.5, last],
           y: [pre, pre, post, post],
           name: 'Mean before / after',
-          line: { color: C.amber, width: 2.5, shape: 'linear' },
+          line: { color: C.amber, width: 2.8, shape: 'linear' },
           hovertemplate: `%{y:.2f} ${series.unit ?? ''}<extra>mean</extra>`,
         });
       }
-      shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: b - 0.5, x1: b - 0.5, y0: 0, y1: 1, line: { color: C.amberDot, width: 1, dash: 'dot' } });
+      shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: b - 0.5, x1: b - 0.5, y0: 0, y1: 1, line: { color: C.amberDot, width: 1.5, dash: 'dot' } });
     } else {
       const m = mean(ys);
       if (m !== null) {
@@ -127,17 +132,19 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
           x: [first, last],
           y: [m, m],
           name: 'Mean',
-          line: { color: C.gray, width: 1.2, dash: 'dot' },
+          line: { color: C.gray, width: 1.6, dash: 'dot' },
           hoverinfo: 'skip',
         });
       }
     }
+    const header = yHeader(headerText(series, difference));
     return {
       data: traces,
       layout: baseLayout({
-        margin: { l: 58, r: 14, t: 8, b: 34 },
+        margin: { l: 64, r: 16, t: header.topMargin, b: 34 },
+        annotations: [header.annotation],
         xaxis: axis({ range: [yearStart - 0.5, yearEnd + 0.5], dtick: yearEnd - yearStart > 40 ? 10 : 5 }),
-        yaxis: axis({ title: axisTitle(difference ? `Difference (${unitLabel(series)})` : unitLabel(series)) }),
+        yaxis: axis(),
         shapes,
       }),
     };
@@ -156,7 +163,7 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
         </div>
       )}
       <div className={`chart-slot${stale ? ' is-stale' : ''}`}>
-        <PlotlyChart data={data} layout={layout} height={210} ariaLabel={`${label} by year`} />
+        <PlotlyChart data={data} layout={layout} height={CHART_HEIGHT.homogeneity} ariaLabel={`${label} by year`} />
       </div>
     </>
   );
@@ -165,9 +172,11 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
 function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResult; stale: boolean }) {
   const { state, dispatch } = useStore();
   const scope = useScope();
-  const annual = st.kind === 'annual_series';
+  const group = stationGroup(st);
+  const annual = group === 'annual';
+  const column = seriesColumn(state, scope, st);
   const by = q.homogeneity_by_variable ?? {};
-  const varKey = annual ? 'series' : state.settings.homogVar;
+  const varKey = annual ? 'series' : group === 'monthly' ? column ?? '' : state.settings.homogVar;
   const entry = by[varKey];
   const hom = entry?.homogeneity;
   const series = entry?.series;
@@ -236,7 +245,9 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
               ? `Relative test · ${refNames.join(', ')}`
               : 'Single-station test'}
           </span>
-          {!annual && (
+          {group !== 'daily' ? (
+            <SeriesControls group={group} column={column} season={false} />
+          ) : (
             <label className="sec-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
               Variable
               <select value={state.settings.homogVar} onChange={(e) => dispatch({ type: 'settings', patch: { homogVar: e.target.value as HomogVariable } })}>
@@ -276,7 +287,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
             With neighbouring stations, we subtract each neighbour’s annual value from the station’s value and remove the usual difference
             over overlapping years. The tests use the median of these differences each year. This reduces the effect of shared trends and
             changes in which neighbours have data. With multiple neighbours, we also check each pair for a matching break.
-            Years with fewer than 80% valid days are left out.
+            Years with fewer than 80% valid days (or months, in a monthly file) are left out.
           </p>
         </div>
       </details>
@@ -298,8 +309,9 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
           </p>
           <p>
             <strong>What to do instead:</strong> check the station’s history for a move or instrument change. Compare the trends before and after the
-            break in Climate Trends, or analyze only the years after it. For adjusted long-term mean temperatures, use a homogenized monthly dataset
-            such as <strong>NOAA GHCNm v4</strong>; average it to one value per year and DataReader can import it as an annual series.
+            break in Climate Trends, or analyze only the years after it. For adjusted long-term mean temperatures, import a homogenized monthly
+            dataset such as <strong>NOAA GHCNm v4</strong>. DataReader opens these monthly CSVs directly, splits the stations and averages the months
+            into yearly or seasonal values, so you do not need to average anything first.
           </p>
         </div>
       </details>
@@ -325,7 +337,7 @@ function SingleStation({ st }: { st: StationMeta }) {
         </div>
       );
     }
-    return <div className="chart-placeholder" style={{ height: 180 }}>Checking data quality…</div>;
+    return <div className="chart-placeholder" style={{ height: CHART_HEIGHT.homogeneity }}>Checking data quality…</div>;
   }
   const cov = q.coverage;
   const vars = cov
@@ -371,6 +383,8 @@ function CompareTable() {
   const { state } = useStore();
   const scope = useScope();
   const quality = useQuality();
+  const hasDaily = state.stations.some((s) => stationGroup(s) === 'daily');
+  const hasSeries = state.stations.some((s) => stationGroup(s) !== 'daily');
   return (
     <>
       <div className="sec-head">
@@ -383,8 +397,13 @@ function CompareTable() {
           <thead>
             <tr>
               <th>Station</th>
-              <th className="num">TMAX / TMIN</th>
-              <th className="num">PRCP</th>
+              {hasDaily && (
+                <>
+                  <th className="num">TMAX / TMIN</th>
+                  <th className="num">PRCP</th>
+                </>
+              )}
+              {hasSeries && <th>Analyzed column</th>}
               <th>Repairs</th>
               <th>Homogeneity</th>
             </tr>
@@ -392,6 +411,8 @@ function CompareTable() {
           <tbody>
             {state.stations.map((s) => {
               const r = quality.byStation[s.id];
+              const group = stationGroup(s);
+              const column = seriesColumn(state, scope, s);
               const q = r?.data;
               const v = q?.coverage?.variables ?? {};
               const shifted = Object.entries(q?.homogeneity_by_variable ?? {}).filter(([, h]) => h.homogeneity?.shift_detected);
@@ -401,10 +422,18 @@ function CompareTable() {
                   <td>
                     <strong>{s.name}</strong>
                   </td>
-                  <td className="num">
-                    {s.kind === 'annual_series' ? '—' : `${completeness(v.TMAX)} / ${completeness(v.TMIN)}`}
-                  </td>
-                  <td className="num">{s.kind === 'annual_series' ? '—' : completeness(v.PRCP)}</td>
+                  {hasDaily && (
+                    <>
+                      <td className="num">{group === 'daily' ? `${completeness(v.TMAX)} / ${completeness(v.TMIN)}` : '—'}</td>
+                      <td className="num">{group === 'daily' ? completeness(v.PRCP) : '—'}</td>
+                    </>
+                  )}
+                  {hasSeries && (
+                    <td>
+                      {column ?? '—'}
+                      {group === 'monthly' && column && ` · ${completeness(v[column])}`}
+                    </td>
+                  )}
                   <td>
                     {repairSummary(s, q?.coverage)}
                     {edited ? ' · manual edits' : ''}
@@ -429,8 +458,9 @@ function CompareTable() {
         </table>
       </div>
       <p className="stat-cite" style={{ marginTop: 10 }}>
-        Coverage is the share of days with a valid value within each station's record in this range. Homogeneity is tested on annual TMIN, TMAX and
-        PRCP against the other stations.
+        Coverage is the share of days (or months, in a monthly file) with a valid value within each station's record in this range.
+        {hasDaily && ' Homogeneity is tested on annual TMIN, TMAX and PRCP against the other daily stations.'}
+        {hasSeries && ' Monthly and annual files are tested on the analyzed column.'}
       </p>
     </>
   );

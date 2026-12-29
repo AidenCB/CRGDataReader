@@ -255,9 +255,9 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     const row = view[at.r];
     const col = cols[at.c];
     if (!row || !col || col.formula) return true;
-    const res = coerce(col.type, text);
+    const res = coerce(col.type, text, col.kind);
     if (!res.ok) {
-      say(`“${text.trim()}” is not a valid ${col.type === 'date' ? 'date (use YYYY-MM-DD)' : col.type} for ${col.name}; the cell was not changed.`, true);
+      say(`“${text.trim()}” is not a valid ${col.type === 'date' ? `date (use ${col.kind === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD'})` : col.type} for ${col.name}; the cell was not changed.`, true);
       return false;
     }
     if (res.rounded) say(`${col.name} holds whole numbers; ${text.trim()} was rounded to ${res.value}.`);
@@ -430,7 +430,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
         nextRows = rows.map((r) => {
           const v = r.c[col.key];
           if (v === null || v === undefined) return r;
-          const res = coerce(type, displayValue(col, v));
+          const res = coerce(type, displayValue(col, v), col.kind);
           const nv = res.ok ? res.value : null;
           return nv === v ? r : { ...r, c: { ...r.c, [col.key]: nv } };
         });
@@ -683,7 +683,7 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     const edited = { ...snap.edited };
     for (const col of cols) {
       if (!(col.name in repair.original_row)) continue;
-      const res = coerce(col.type, repair.original_row[col.name]);
+      const res = coerce(col.type, repair.original_row[col.name], col.kind);
       c[col.key] = res.ok ? res.value : null;
       edited[cellKey(activeRow.id, col.key)] = 1;
     }

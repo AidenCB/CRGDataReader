@@ -72,7 +72,8 @@ export function clampPos(p: Pos, rows: number, cols: number): Pos {
 
 export function sourceUnitsText(st: StationMeta, cols: SheetColumn[]): string {
   const su = st.sourceUnits;
-  if (su.temperature && su.precipitation) return `${su.temperature}, ${su.precipitation}`;
+  // A monthly file can hold °F and °C columns side by side, so its columns speak for themselves.
+  if (su.temperature && su.precipitation && st.kind !== 'noaa_monthly') return `${su.temperature}, ${su.precipitation}`;
   const units = [...new Set(cols.map((c) => c.unit).filter(Boolean))];
   return units.length ? units.join(', ') : 'as imported';
 }
@@ -164,7 +165,7 @@ export function applyPaste(params: {
           calculated++;
           continue;
         }
-        const res = coerce(col.type, grid[0][0]);
+        const res = coerce(col.type, grid[0][0], col.kind);
         if (!res.ok) invalid++;
         else changes.push({ rowId: row.id, colKey: col.key, value: res.value });
       }
@@ -195,7 +196,7 @@ export function applyPaste(params: {
           calculated++;
           return;
         }
-        const res = coerce(col.type, raw);
+        const res = coerce(col.type, raw, col.kind);
         if (!res.ok) invalid++;
         else changes.push({ rowId: row.id, colKey: col.key, value: res.value });
       });

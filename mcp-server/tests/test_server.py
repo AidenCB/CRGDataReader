@@ -329,3 +329,96 @@ async def test_weather_spells_match_the_annual_index_cutoff(client):
 async def test_bad_spell_requests_get_a_clear_error(client, args, message):
     text = await refused(client, "analyze_spells", **{"file": "alpha.csv", **args})
     assert message in text and SECRET not in text
+
+
+# --- monthly, annual summary and LCD files ---------------------------------
+
+
+def monthly_csv() -> str:
+    lines = ["station,id,year,month,temp_f_adj,temp_f_raw,adj_f"]
+    for k, (name, code) in enumerate((("Alpha", "US1"), ("Beta", "US2"), ("Gamma", "US3"))):
+        for y in range(1950, 1991):
+            for m in range(1, 13 if y < 1990 else 4):  # the last year is partial
+                adjusted = 50 + k + 20 * math.sin((m - 4) / 1.91) + 0.04 * (y - 1950) + math.sin(1.7 * y + k / 9)
+                raw = adjusted - (2 if code == "US1" and y < 1970 else 0)
+                lines.append(f"{name},{code},{y},{m},{adjusted:.3f},{raw:.3f},{adjusted - raw:.3f}")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.fixture(scope="module")
+def summaries(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("summaries")
+    (root / "ghcnm.csv").write_text(monthly_csv())
+    (root / "gsom.csv").write_text("STATION,DATE,TAVG,PRCP,DX90\n" + "".join(
+        f"US9,{y}-{m:02d},{40 + 3 * m}.5,{m % 4}.27,{m // 4}\n" for y in range(1980, 2010) for m in range(1, 13)))
+    (root / "gsoy.csv").write_text("STATION,DATE,NAME,TAVG,PRCP,DX90\n" + "".join(
+        f'US{k},{y},"{n}, NY US",{50 + (y * 7 + k) % 5}.1,{40 + y % 6}.33,{y % 13}\n'
+        for k, n in ((1, "ALPHA"), (2, "BETA")) for y in range(1980, 2020)))
+    header = "STATION,DATE,REPORT_TYPE,HourlyDryBulbTemperature,DailyMaximumDryBulbTemperature,DailyPrecipitation"
+    day, lines = date(2000, 1, 1), [header]
+    while day.year < 2012:
+        lines += [f"725,{day}T00:51:00,FM-15,40,,", f"725,{day}T23:59:00,SOD  ,,{50 + day.month * 3}s,T"]
+        day += timedelta(days=1)
+    (root / "lcd.csv").write_text("\n".join(lines) + "\n")
+    (root / "daily.csv").write_text(station_csv("USW00000001", "ALPHA AIRPORT, NY US"))
+    return root
+
+
+@pytest.fixture
+async def summary_client(summaries):
+    async with Client(build_server(DataFolder(summaries)), raise_exceptions=True) as c:
+        yield c
+
+
+@pytest.mark.anyio
+async def test_monthly_files_in_every_tool(summary_client):
+    c = summary_client
+    info = await ok(c, "inspect_file", file="ghcnm.csv")
+    assert info["format"] == "noaa_monthly" and info["station_count"] == 3
+    assert info["stations"][0]["default_column"] == "temp_f_adj"
+
+    out = await ok(c, "analyze_trend", file="ghcnm.csv", station="Alpha")
+    assert out["index"]["label"] == "Annual mean temp_f_adj" and out["index"]["unit"] == "°F"
+    assert out["index"]["period"] == [1950, 1989]  # the partial last year is left out
+    winter = await ok(c, "analyze_trend", file="ghcnm.csv", station="US1", column="TEMP_F_RAW", season="DJF", units="metric")
+    assert winter["index"]["label"] == "DJF mean temp_f_raw" and winter["index"]["unit"] == "°C"
+    assert winter["index"]["excluded_years"] == ["1950: partial DJF (2 of 3 months)"]
+    rain = await ok(c, "analyze_trend", file="gsom.csv", index="prcp")
+    assert rain["index"]["label"] == "Annual total PRCP"
+
+    quality = await ok(c, "check_quality", file="ghcnm.csv", station="US1", column="temp_f_raw", reference_files=["ghcnm.csv"])
+    assert quality["shifts"]["temp_f_raw"]["break_year"] == 1970 and quality["shifts"]["temp_f_raw"]["shift_detected"]
+    assert len(quality["references"]) == 2
+    cycles = await ok(c, "find_cycles", file="ghcnm.csv", station="US2", season="JJA")
+    assert cycles["mesa"] and cycles["options"]["season"] == "JJA"
+    compared = await ok(c, "compare_stations", files=["ghcnm.csv"], season="JJA")
+    assert [s["label"] for s in compared["stations"]] == ["JJA mean temp_f_adj"] * 3 and compared["period"] == [1950, 1989]
+
+
+@pytest.mark.anyio
+async def test_annual_summary_and_lcd_files(summary_client):
+    c = summary_client
+    assert (await ok(c, "analyze_trend", file="gsoy.csv", station="US1"))["index"]["label"] == "TAVG"
+    assert (await ok(c, "analyze_trend", file="gsoy.csv", station="US1", index="prcp"))["index"]["unit"] == "in"
+    compared = await ok(c, "compare_stations", files=["gsoy.csv", "daily.csv"], column="DX90")
+    assert len(compared["stations"]) == 2 and compared["not_compared"] == ["Alpha"]
+    lcd = await ok(c, "inspect_file", file="lcd.csv")
+    assert "(SOD)" in lcd["stations"][0]["warnings"][0] and lcd["stations"][0]["kind"] == "noaa_daily"
+    hot = await ok(c, "analyze_trend", file="lcd.csv", threshold=80, threshold_kind="absolute")
+    assert hot["index"]["years_used"] == 12 and hot["mean"] == 61  # November and December
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool,args,message", [
+    ("analyze_trend", {"file": "ghcnm.csv", "station": "US1", "column": "TMAX"}, "Columns: temp_f_adj, temp_f_raw, adj_f"),
+    ("analyze_trend", {"file": "ghcnm.csv", "station": "US1", "index": "heavy"}, "needs daily data"),
+    ("analyze_trend", {"file": "ghcnm.csv", "station": "US1", "threshold": 90}, "one value per month"),
+    ("analyze_trend", {"file": "ghcnm.csv", "station": "US1", "index": "prcp"}, "no PRCP column"),
+    ("analyze_trend", {"file": "gsoy.csv", "station": "US1", "season": "DJF"}, "only applies to monthly"),
+    ("analyze_trend", {"file": "daily.csv", "column": "TMAX"}, "Choose an index"),
+    ("check_quality", {"file": "daily.csv", "column": "TMAX"}, "only applies to monthly"),
+    ("compare_stations", {"files": ["gsom.csv", "daily.csv"]}, "found 1 daily, 1 monthly"),
+    ("analyze_spells", {"file": "ghcnm.csv", "station": "US1", "target": "hot"}, "one value per month"),
+])
+async def test_bad_summary_requests_get_a_clear_error(summary_client, tool, args, message):
+    assert message in await refused(summary_client, tool, **args)

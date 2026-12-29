@@ -1,4 +1,4 @@
-"""Daily NOAA observations -> annual climate indices.
+"""Daily or monthly NOAA observations -> annual climate indices.
 
 Supported ``index_type`` values:
 
@@ -20,6 +20,9 @@ at least ``min_valid_fraction`` (default 80%) of its days have a valid value
 for the variable involved (>= 292 of 365 days). Excluded years get ``None`` so
 charts show a gap, and ``excluded_years`` explains why.
 
+Monthly files use :func:`compute_monthly_index` instead, which combines the
+months of a year or season under the same 80% rule (10 of 12, or 3 of 3).
+
 Units: computations happen in the file's *source* units and values are only
 converted for display, so nothing is re-rounded (25.5 mm stays 25.5 mm).
 Precipitation thresholds are stored canonically in inches.
@@ -32,9 +35,10 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, clean_float, days_in_year, find_column, ordinal, to_list
+from ._util import DailyCalendar, MonthlyCalendar, clean_float, days_in_year, find_column, ordinal, to_list
+from .noaa import monthly_aggregation
 
-__all__ = ["compute_annual_index", "compute_annual_variable", "ANNUAL_VARIABLES", "INDEX_TYPES",
+__all__ = ["compute_annual_index", "compute_annual_variable", "compute_monthly_index", "ANNUAL_VARIABLES", "INDEX_TYPES",
            "TEMPERATURE_EXTREMES", "convert_temperature", "convert_precip"]
 
 
@@ -271,7 +275,7 @@ def _custom_units(columns, variable, source_units, display_units):
     meta = next((c for c in columns if isinstance(c, dict) and c["name"] == variable), {})
     kind = meta.get("kind")
     if kind in ("date", "year", "attributes", "text") or meta.get("numeric") is False:
-        raise ValueError(f"Choose a numeric daily column instead of {variable}.")
+        raise ValueError(f"Choose a numeric column instead of {variable}.")
     src = meta.get("unit")
     if not src and (kind == "temperature" or (not meta and variable.upper() in ("TMAX", "TMIN", "TAVG"))):
         src = _source_unit(source_units, "temperature")
@@ -377,7 +381,10 @@ def _custom_values(spec, variable, arr, years, eligible, src, disp, notes):
 # ---------------------------------------------------------------------------
 
 
-def _annual_passthrough(rows, columns, value_column, year_start, year_end) -> Dict[str, Any]:
+def _annual_passthrough(rows, columns, value_column, year_start, year_end, source_units=None,
+                        display_units="imperial") -> Dict[str, Any]:
+    """Annual values as imported. They have a unit, converted for display, only when the
+    file's own unit system is known (an annual summary such as GSOY)."""
     if value_column is None:
         numeric = [c["name"] if isinstance(c, dict) else c for c in columns
                    if (c.get("kind") if isinstance(c, dict) else None) != "year" and
@@ -393,13 +400,17 @@ def _annual_passthrough(rows, columns, value_column, year_start, year_end) -> Di
     y0 = min(data) if year_start is None else int(year_start)
     y1 = max(data) if year_end is None else int(year_end)
     years = list(range(y0, y1 + 1))
+    unit = None
+    if isinstance(source_units, dict) and source_units.get("system") in ("imperial", "metric"):
+        source, unit = _custom_units(columns, value_column, source_units, _system(display_units))
+        data = {y: v if v is None else _convert_custom(v, source, unit) for y, v in data.items()}
     values = [clean_float(data.get(y)) for y in years]
     excluded = [{"year": y, "reason": "missing value"} for y, v in zip(years, values) if v is None]
     return {
         "index_type": "annual_series",
         "label": value_column,
         "variable": value_column,
-        "unit": None,
+        "unit": unit,
         "years": years,
         "values": values,
         "valid_days": None,
@@ -412,6 +423,101 @@ def _annual_passthrough(rows, columns, value_column, year_start, year_end) -> Di
         "year_end": y1,
         "min_valid_fraction": None,
         "notes": ["Pre-computed annual values used as-is."],
+    }
+
+
+def compute_monthly_index(
+    rows: Sequence[Dict[str, Any]],
+    columns: Sequence[Any],
+    value_column: str,
+    season: str = "Annual",
+    year_start: Optional[int] = None,
+    year_end: Optional[int] = None,
+    source_units: Union[str, Dict[str, Any]] = "imperial",
+    display_units: str = "imperial",
+    min_valid_fraction: float = 0.80,
+    date_column: str = "DATE",
+    calendar: Optional[MonthlyCalendar] = None,
+) -> Dict[str, Any]:
+    """Combine one column of a monthly station into annual or seasonal values.
+
+    Amounts and counts (precipitation, snowfall, days above a limit) are
+    summed; everything else is averaged, each month counting equally (see
+    :func:`crg_climate.noaa.monthly_aggregation`). A period needs
+    ``min_valid_fraction`` of its months. DJF is labelled by the year of
+    January, so it starts with the December before.
+    """
+    if season != "Annual" and season not in _SEASON_START:
+        raise ValueError("Choose Annual, DJF, MAM, JJA or SON.")
+    if not 0 <= min_valid_fraction <= 1:
+        raise ValueError("min_valid_fraction must be between 0 and 1.")
+    if not any(value_column in r for r in rows):
+        raise ValueError(f"This station has no {value_column} column.")
+    disp_sys = _system(display_units)
+    source, unit = _custom_units(columns, value_column, source_units, disp_sys)
+    cal = calendar
+    if cal is None or value_column not in cal.values:
+        cal = MonthlyCalendar(rows, date_column=date_column, variables=[value_column])
+    arr = cal.values[value_column]
+    y0 = cal.first.year if year_start is None else int(year_start)
+    y1 = cal.last.year if year_end is None else int(year_end)
+    if y1 < y0:
+        raise ValueError("year_end must be >= year_start")
+
+    expected = 12 if season == "Annual" else 3
+    first_month = 1 if season == "Annual" else _SEASON_START[season] % 12  # DJF: 0, the December before
+    slices = cal.period_slices(y0, y1, first_month, expected)
+    meta = next((c for c in columns if isinstance(c, dict) and c["name"] == value_column), {})
+    aggregation = monthly_aggregation(value_column, meta.get("kind"), source)
+    years = list(range(y0, y1 + 1))
+    values: List[Optional[float]] = []
+    valid_months: List[int] = []
+    excluded: List[Dict[str, Any]] = []
+    for y in years:
+        seg = arr[slices[y]] if y in slices else np.array([])
+        seen = seg[np.isfinite(seg)]
+        valid_months.append(int(seen.size))
+        if seen.size and seen.size >= min_valid_fraction * expected - 1e-9:
+            value = seen.mean() if aggregation == "mean" else seen.sum()
+            values.append(clean_float(_convert_custom(float(value), source, unit)))
+            continue
+        values.append(None)
+        if not seg.size:
+            reason = "no data"
+        elif seg.size < expected:
+            reason = f"partial {'year' if season == 'Annual' else season} ({seg.size} of {expected} months)"
+        else:
+            reason = f"missing data ({seen.size} of {expected} months valid)"
+        excluded.append({"year": y, "reason": reason, "valid_months": int(seen.size), "expected_months": expected})
+
+    needed = int(np.ceil(min_valid_fraction * expected - 1e-9))
+    notes = [f"Each {'year' if season == 'Annual' else 'season'} needs at least {needed} of {expected} months."]
+    if aggregation == "sum":
+        notes.append("Sums include observed months only.")
+    if season == "DJF":
+        notes.append("DJF includes December of the previous year and January–February of the labelled year.")
+    return {
+        "index_type": "monthly",
+        "label": f"{season} {'mean' if aggregation == 'mean' else 'total'} {value_column}",
+        "variable": value_column,
+        "aggregate": "mean" if aggregation == "mean" else "total",
+        "season": season,
+        "unit": unit,
+        "display_units": disp_sys,
+        "source_units": _system(source_units),
+        "years": years,
+        "values": values,
+        "valid_days": None,
+        "valid_months": valid_months,
+        "excluded_years": excluded,
+        "valid_year_count": sum(v is not None for v in values),
+        "cutoff": None,
+        "cutoff_value": None,
+        "cutoff_unit": None,
+        "year_start": y0,
+        "year_end": y1,
+        "min_valid_fraction": min_valid_fraction,
+        "notes": notes,
     }
 
 
@@ -476,7 +582,7 @@ def compute_annual_index(
     if index_type not in INDEX_TYPES:
         raise ValueError(f"index_type must be one of {INDEX_TYPES}")
     if index_type == "annual_series" or (rows and "YEAR" in rows[0] and date_column not in rows[0]):
-        return _annual_passthrough(rows, columns, value_column, year_start, year_end)
+        return _annual_passthrough(rows, columns, value_column, year_start, year_end, source_units, display_units)
 
     if not 0 <= min_valid_fraction <= 1:
         raise ValueError("min_valid_fraction must be between 0 and 1.")

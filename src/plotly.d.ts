@@ -16,7 +16,7 @@ declare module 'plotly.js-cartesian-dist-min' {
     react(el: HTMLElement, data: PlotData[], layout?: PlotLayout, config?: PlotConfig): Promise<HTMLElement>;
     purge(el: HTMLElement): void;
     downloadImage(el: HTMLElement, opts: ImageOptions): Promise<string>;
-    Plots: { resize(el: HTMLElement): void };
+    Plots: { resize(el: HTMLElement): Promise<unknown> | void };
   }
 
   const Plotly: PlotlyStatic;

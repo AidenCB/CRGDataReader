@@ -186,7 +186,7 @@ def parse_air_mass_text(text: str, filename: str = "air masses") -> Dict[str, An
         fmt, station = "table", None
         table = parse_delimited_text(text, filename, format_mode="generic", date_order="auto")
         st = table["stations"][0]
-        if not st["dateColumn"] or st["kind"] == "annual_series" or not st["rows"]:
+        if not st["dateColumn"] or st["kind"] in ("annual_series", "noaa_monthly") or not st["rows"]:
             raise ValueError(f"{filename}: an air-mass table needs a DATE column with one row per day.")
         if any(parse_date(c["name"]) for c in st["columns"]):
             raise ValueError(f"{filename}: an air-mass table needs a header row such as DATE,AIR_MASS.")

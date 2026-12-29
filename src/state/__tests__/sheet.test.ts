@@ -8,6 +8,7 @@ import {
   editText,
   isSheetEdited,
   parseDateText,
+  parseMonthText,
   sheetFromStation,
   toEngineTable,
 } from '../sheet';
@@ -109,5 +110,34 @@ describe('sheet model', () => {
     expect(dependentAnalyses(doc.current.columns[1], 'noaa_daily')).toEqual(['Hot Days', 'Cold Days', 'TMAX homogeneity']);
     expect(dependentAnalyses(doc.current.columns[2], 'noaa_daily')).toContain('5-Day Storm');
     expect(dependentAnalyses(doc.current.columns[3], 'noaa_daily')).toEqual([]);
+  });
+});
+
+describe('monthly files', () => {
+  const st: PyStation = {
+    ...samplePyStation(), kind: 'noaa_monthly', primaryColumn: 'TMAX',
+    rows: [{ DATE: '1950-01', TMAX: 40, PRCP: 3.1, NOTE: null }, { DATE: '1950-02', TMAX: 41, PRCP: 2.2, NOTE: null }],
+  };
+
+  it('keeps YYYY-MM dates through the sheet and back to the engine', () => {
+    const { columns, rows } = toEngineTable(sheetFromStation(st).current);
+    expect(columns[0]).toMatchObject({ name: 'DATE', kind: 'date' });
+    expect(rows.map((r) => r.DATE)).toEqual(['1950-01', '1950-02']);
+    expect(compareCells('date', '1950-02', '1950-11')).toBe(-1);
+  });
+
+  it('accepts months only in a monthly date column', () => {
+    const { kind } = sheetFromStation(st).current.columns[0];
+    expect(coerce('date', '1950-3', kind)).toEqual({ value: '1950-03', ok: true });
+    expect(coerce('date', '1950-13', kind).ok).toBe(false);
+    expect(coerce('date', '1950-03', sheetFromStation(samplePyStation()).current.columns[0].kind).ok).toBe(false);
+    expect(['195003', '1950/03', '3/15/1950', 'March'].map(parseMonthText)).toEqual(['1950-03', '1950-03', '1950-03', null]);
+  });
+
+  it('does not claim daily indices depend on its columns', () => {
+    const { columns } = sheetFromStation(st).current;
+    expect(dependentAnalyses(columns[0], 'noaa_monthly')).toEqual(['every analysis of this monthly file']);
+    expect(dependentAnalyses(columns[1], 'noaa_monthly')).toEqual([]);
+    expect(dependentAnalyses(columns[1], 'annual_series')).toEqual([]);
   });
 });

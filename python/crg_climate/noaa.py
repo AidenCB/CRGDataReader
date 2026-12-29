@@ -1,4 +1,10 @@
-"""Ingestion of NOAA GHCN-Daily exports, annual ``.txt`` series, and generic tables.
+"""Ingestion of NOAA climate CSVs, annual ``.txt`` series, and generic tables.
+
+Recognised NOAA layouts: GHCN-Daily, Local Climatological Data (LCD), monthly
+files (GSOM with ``DATE`` as ``YYYY-MM``, or GHCNm / USHCN tables with ``year``
+and ``month`` columns) and annual summaries (GSOY with ``DATE`` as ``YYYY``).
+LCD becomes an ordinary daily station, monthly files get ``kind:
+"noaa_monthly"`` and annual summaries ``kind: "annual_series"``.
 
 The single public entry point is :func:`parse_delimited_text`. It takes the raw
 text of an uploaded file and returns a JSON-serialisable dictionary describing
@@ -39,6 +45,7 @@ __all__ = [
     "parse_date",
     "short_station_name",
     "infer_source_units",
+    "monthly_aggregation",
     "NOAA_ELEMENTS",
     "TEMPERATURE_COLUMNS",
     "PRECIP_COLUMNS",
@@ -70,6 +77,26 @@ NOAA_ELEMENTS = TEMPERATURE_COLUMNS | PRECIP_COLUMNS | SNOW_COLUMNS | {
 #: NOAA metadata columns (text, never numeric).
 NOAA_META_COLUMNS = {"STATION", "NAME", "LATITUDE", "LONGITUDE", "ELEVATION"}
 
+#: Extra elements of the monthly and annual summaries (GSOM / GSOY).
+SUMMARY_TEMPERATURE = TEMPERATURE_COLUMNS | {"EMXT", "EMNT"}
+SUMMARY_PRECIP = PRECIP_COLUMNS | {"EMXP"}
+SUMMARY_SNOW = SNOW_COLUMNS | {"EMSN", "EMSD"}
+SUMMARY_DEGREE_DAYS = {"HTDD", "CLDD", "HDSD", "CDSD"}
+_DAY_COUNT_RE = re.compile(r"^(?:D[XTP]\d[\dX]|DSNW|DSND|DYFG|DYHF|DYTS)$")
+
+#: LCD daily-summary columns (lower case) and the names the indices expect.
+LCD_COLUMNS = {
+    "dailymaximumdrybulbtemperature": "TMAX",
+    "dailyminimumdrybulbtemperature": "TMIN",
+    "dailyaveragedrybulbtemperature": "TAVG",
+    "dailyprecipitation": "PRCP",
+    "dailysnowfall": "SNOW",
+    "dailysnowdepth": "SNWD",
+    "dailyaveragedewpointtemperature": "DEWPOINT",
+    "dailyaveragerelativehumidity": "RH",
+    "dailyaveragewindspeed": "AWND",
+}
+
 #: Text values that mean "missing" in any column.
 MISSING_TEXT = {"", "na", "n/a", "nan", "null", "none", "-", "--", "---"}
 
@@ -79,6 +106,10 @@ NOAA_NUMERIC_SENTINELS = (-9999.0, 9999.0, -999.0, 999.0, -999.9, 999.9)
 
 #: Generic tables only treat the unmistakable sentinels as missing.
 GENERIC_NUMERIC_SENTINELS = (-9999.0, 9999.0, -999.9, 999.9)
+
+#: Monthly and annual NOAA totals can really be 999 or 9999 (mm, degree days),
+#: so only the negative sentinels are safe to treat as missing.
+SUMMARY_NUMERIC_SENTINELS = (-9999.0, -999.0, -999.9)
 
 _COMMENT_PREFIXES = ("#", "%", "//", ";")
 
@@ -246,8 +277,8 @@ def short_station_name(name: Optional[str], fallback: str = "Station") -> str:
 
 def _name_from_filename(filename: str, kind: str) -> str:
     words = _split_camel(_stem(filename))
-    if kind == "noaa_daily":
-        drop = {"data", "full", "daily", "noaa", "ghcn", "ghcnd", "export", "csv"}
+    if kind in ("noaa_daily", "noaa_monthly"):
+        drop = {"data", "full", "daily", "monthly", "noaa", "ghcn", "ghcnd", "ghcnm", "gsom", "lcd", "export", "csv"}
         kept = [w for w in words if w.lower() not in drop]
         words = kept or words
     name = " ".join(w if w.isupper() and len(w) <= 4 else w.capitalize() for w in words)
@@ -343,6 +374,142 @@ def _column_kind(name: str) -> str:
     if up in NOAA_META_COLUMNS:
         return "text"
     return "numeric"
+
+
+# ---------------------------------------------------------------------------
+# Monthly and annual summary columns
+# ---------------------------------------------------------------------------
+
+_TEMP_WORDS = {"temp", "temperature", "tavg", "tmean", "tmax", "tmin", "tobs", "dewpoint"}
+_DIFFERENCE_WORDS = {"anom", "anomaly", "departure", "delta", "diff", "difference", "bias"}
+_ADJUSTMENT_WORDS = {"adj", "adjustment", "offset", "correction"}
+_PRECIP_WORDS = {"prcp", "precip", "precipitation", "rain", "rainfall"}
+_SNOW_WORDS = {"snow", "snowfall", "snwd"}
+_CELSIUS = {"c", "degc", "celsius"}
+_FAHRENHEIT = {"f", "degf", "fahrenheit"}
+
+
+def _is_summary_element(name: str) -> bool:
+    up = name.upper()
+    return (up in NOAA_ELEMENTS or up in SUMMARY_TEMPERATURE or up in SUMMARY_PRECIP or up in SUMMARY_SNOW
+            or up in SUMMARY_DEGREE_DAYS or _DAY_COUNT_RE.match(up) is not None)
+
+
+def _unit_from_name(name: str) -> Tuple[str, Optional[str]]:
+    """``(kind, unit)`` spelled out in a column name, e.g. ``temp_f_adj`` or ``adj_c``.
+
+    A bare adjustment (``adj_f``) is a temperature *difference*, which converts
+    without the 32-degree offset. An adjusted temperature (``temp_f_adj``) is
+    still a temperature.
+    """
+    words = [w for w in re.split(r"[^a-z0-9]+", name.lower()) if w]
+    found = set(words)
+    if len(words) < 2 and "°" not in name:
+        return "numeric", None  # a column simply called "C" says nothing about units
+    letter = "C" if found & _CELSIUS else "F" if found & _FAHRENHEIT else None
+    if letter:
+        difference = found & _DIFFERENCE_WORDS or (found & _ADJUSTMENT_WORDS and not found & _TEMP_WORDS)
+        if difference:
+            return "numeric", f"Δ°{letter}"
+        if found & _TEMP_WORDS or words[-1] in _CELSIUS | _FAHRENHEIT:
+            return "temperature", f"°{letter}"
+        return "numeric", None
+    wet = "snow" if found & _SNOW_WORDS else "precipitation" if found & _PRECIP_WORDS else None
+    if wet:
+        unit = "mm" if "mm" in found else "in" if found & {"in", "inch", "inches"} else None
+        if unit:
+            return wet, unit
+    return "numeric", None
+
+
+def _summary_column(name: str, units: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+    """``(kind, unit)`` of a numeric column in a monthly or annual summary."""
+    up = name.upper()
+    if units.get("temperature"):  # NOAA element codes in a known unit system
+        if up in SUMMARY_TEMPERATURE:
+            return "temperature", units["temperature"]
+        if up in SUMMARY_PRECIP:
+            return "precipitation", units["precipitation"]
+        if up in SUMMARY_SNOW:
+            return "snow", units["snow"]
+        if up in SUMMARY_DEGREE_DAYS:
+            return "numeric", f"{units['temperature']}·days"
+        if _DAY_COUNT_RE.match(up):
+            return "numeric", "days"
+    return _unit_from_name(name)
+
+
+def monthly_aggregation(name: str, kind: Optional[str] = None, unit: Optional[str] = None) -> str:
+    """How months combine into a year or season: ``"sum"`` for amounts and counts, else ``"mean"``.
+
+    Extremes (``EMXP``) and depths (``SNWD``) are not amounts that add up.
+    """
+    up = name.upper()
+    if up in {"EMXP", "EMSN", "EMSD", "SNWD", "HDSD", "CDSD"}:
+        return "mean"
+    if up in {"PRCP", "SNOW", "HTDD", "CLDD", "EVAP", "TSUN"} or _DAY_COUNT_RE.match(up):
+        return "sum"
+    words = set(re.split(r"[^a-z0-9]+", name.lower()))
+    if words & (_DIFFERENCE_WORDS | {"depth", "max", "min", "mean", "avg"}):
+        return "mean"
+    return "sum" if kind in ("precipitation", "snow") or unit == "days" or words & (_PRECIP_WORDS | {"days", "count", "total"}) else "mean"
+
+
+def _infer_summary_units(values: Dict[str, List[float]], annual: bool) -> Dict[str, Any]:
+    """Unit system of a GSOM or GSOY file.
+
+    The daily rules in :func:`infer_source_units` do not carry over: a monthly
+    or annual total passes the wet-day limits in either system, and an annual
+    mean rarely passes 60 °F. Evidence used instead, strongest first:
+
+    * No monthly mean reaches 50 °C and no annual mean 40 °C, so anything
+      warmer is °F.
+    * NOAA records inches in hundredths and mm in tenths.
+    """
+    temps = [v for c in ("TMAX", "TAVG", "TMIN", "TOBS") for v in values.get(c, [])]
+    extremes = values.get("EMXT", [])
+    precip = [v for v in values.get("PRCP", []) if v > 0]
+    limit = 40 if annual else 50
+    hundredths = sum(abs(v * 10 - round(v * 10)) > 1e-6 for v in precip)
+
+    metric, evidence = False, []
+    if temps and max(temps) > limit:
+        evidence.append(f"temperatures reach {max(temps):g} (only possible in °F)")
+    elif extremes and max(extremes) > 60:
+        evidence.append(f"extreme temperatures reach {max(extremes):g} (only possible in °F)")
+    elif len(precip) >= 3 and hundredths > len(precip) / 2:
+        evidence.append("precipitation in hundredths (inches)")
+    elif temps:
+        metric = True
+        evidence.append(f"temperatures peak at {max(temps):g} (°C range)")
+    elif len(precip) >= 10 and not hundredths and median(precip) > (150 if annual else 15):
+        metric = True
+        evidence.append(f"median precipitation {median(precip):g} in tenths (mm range)")
+    confidence = "inferred" if evidence else "default"
+    if not evidence:
+        evidence.append("no conclusive values; assuming NOAA NCEI standard (imperial) units")
+    depth = "mm" if metric else "in"
+    return {"system": "metric" if metric else "imperial", "temperature": "°C" if metric else "°F",
+            "precipitation": depth, "snow": depth, "confidence": confidence, "evidence": evidence}
+
+
+_PRIMARY_ORDER = ("TEMP_F_ADJ", "TEMP_C_ADJ", "TAVG", "TMAX", "TMIN", "PRCP")
+
+
+def _default_column(columns: List[Dict[str, Any]]) -> Optional[str]:
+    """The column analysed first: homogenized temperature, then TAVG, TMAX, TMIN, PRCP."""
+    names = [c["name"] for c in columns if c.get("numeric") and c.get("observed")]
+    by_upper = {n.upper(): n for n in reversed(names)}
+    for wanted in _PRIMARY_ORDER[:2]:
+        if wanted in by_upper:
+            return by_upper[wanted]
+    for c in columns:  # other spellings, such as tavg_adj_f
+        if c["name"] in names and c["kind"] == "temperature" and "adj" in re.split(r"[^a-z0-9]+", c["name"].lower()):
+            return c["name"]
+    for wanted in _PRIMARY_ORDER[2:]:
+        if wanted in by_upper:
+            return by_upper[wanted]
+    return next(iter(names), None)
 
 
 # ---------------------------------------------------------------------------
@@ -639,6 +806,222 @@ def _expand_years(records: List[Tuple[int, List[str]]], date_idx: int, station_i
         fields[date_idx] = f"{int(float(fields[date_idx]))}-01-01"
 
 
+_MONTH_RE = re.compile(r"^(\d{4})(?:[-/](\d{1,2})|(\d{2}))$")
+_FIRST_OF_MONTH_RE = re.compile(r"^\d{4}-\d{2}-01(?:[T ].*)?$")
+
+
+def _month_text(year: Any, month: Any = None) -> Optional[str]:
+    """Canonical ``YYYY-MM`` from ``"1950-1"``, ``"195001"`` or separate numbers."""
+    if month is None:
+        m = _MONTH_RE.match(str(year))
+        if not m:
+            return None
+        y, mo = int(m.group(1)), int(m.group(2) or m.group(3))
+    else:
+        if not _is_year(year):
+            return None
+        y, value = int(float(year)), _to_float(month)
+        if value is None or not value.is_integer():
+            return None
+        mo = int(value)
+    return f"{y}-{mo:02d}" if 1000 <= y <= 2999 and 1 <= mo <= 12 else None
+
+
+def _column_values(records: List[Tuple[int, List[str]]], ci: int) -> List[str]:
+    return [f[ci] for _, f in records if ci < len(f) and f[ci]]
+
+
+def _convert_months(names: List[str], records: List[Tuple[int, List[str]]]) -> Optional[str]:
+    """Recognise a monthly table and give it a ``YYYY-MM`` DATE column, in place.
+
+    Returns a note for the user, or ``None`` (leaving everything untouched)
+    when the rows are not monthly.
+    """
+    lower = [n.strip().lower() for n in names]
+
+    def mostly_months(values: List[Optional[str]]) -> bool:
+        return bool(values) and sum(v is not None for v in values) >= 0.9 * len(values)
+
+    date_names = ("date", "datetime", "time", "yearmonth", "year_month", "month")
+    ci = next((lower.index(n) for n in date_names if n in lower), None)
+    if ci is not None and not ("year" in lower and lower[ci] == "month"):
+        values = _column_values(records, ci)
+        if mostly_months([_month_text(v) for v in values]):
+            for _, fields in records:
+                if ci < len(fields):
+                    fields[ci] = _month_text(fields[ci]) or ""
+        elif (len(values) >= 12 and all(_FIRST_OF_MONTH_RE.match(v) for v in values)
+              and len({v[5:7] for v in values}) > 1):
+            # Excel stores a typed "1950-01" as the first day of that month.
+            for _, fields in records:
+                if ci < len(fields):
+                    fields[ci] = fields[ci][:7]
+        else:
+            return None
+        names[ci] = "DATE"
+        return "Read as monthly data, one row per month."
+
+    if "year" not in lower or "month" not in lower or "day" in lower:
+        return None
+    yi, mi = lower.index("year"), lower.index("month")
+    months = [_month_text(f[yi], f[mi]) if max(yi, mi) < len(f) else None for _, f in records]
+    if not mostly_months(months):
+        return None
+    for (_, fields), text in zip(records, months):
+        fields.extend([""] * (len(names) - len(fields)))
+        fields[yi] = text or ""
+        del fields[mi]
+    note = f"Read as monthly data; {names[yi]} and {names[mi]} were combined into DATE (YYYY-MM)."
+    names[yi] = "DATE"
+    del names[mi]
+    return note
+
+
+def _name_station_columns(names: List[str], records: List[Tuple[int, List[str]]]) -> Optional[int]:
+    """Rename a summary's station columns to STATION and NAME; return the one to split by.
+
+    GHCNm tables put the readable name in ``station`` and the code in ``id``.
+    An ``id`` that never repeats is a row number, not a station.
+    """
+    lower = [n.strip().lower() for n in names]
+
+    def find(*options: str) -> Optional[int]:
+        return next((lower.index(o) for o in options if o in lower), None)
+
+    station, name = find("station"), find("name", "station_name", "station name")
+    code = find("station_id", "station id", "stationid", "ghcn_id", "ghcnid", "coop_id", "id")
+    if code is not None:
+        values = _column_values(records, code)
+        distinct = len(set(values))
+        if not distinct or (distinct > 1 and 2 * distinct > len(values)):
+            code = None
+    if station is not None and (code is None or name is not None):
+        code = station
+    elif name is None:
+        name = station
+    if code is not None:
+        names[code] = "STATION"
+    if name is not None:
+        names[name] = "NAME"
+    return code if code is not None else name
+
+
+_LCD_FLAG_RE = re.compile(r"^([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z*]+)$")
+_LCD_TRACE_RE = re.compile(r"^T[a-z*]*$")
+
+
+def _is_lcd(names: List[str]) -> bool:
+    lower = {n.strip().lower() for n in names}
+    return "date" in lower and not lower.isdisjoint(LCD_COLUMNS)
+
+
+def _extract_lcd(names: List[str], records: List[Tuple[int, List[str]]]) -> Tuple[List[str], str, Dict[str, Dict[str, int]]]:
+    """Reduce an LCD export, in place, to its daily summary rows and columns.
+
+    LCD mixes hourly reports with one summary row per day (``REPORT_TYPE`` =
+    ``SOD``). Returns ``(names, row_type, flagged)``, where ``flagged`` counts
+    NOAA suspect values as ``{station: {column: n}}``. Letters that NOAA appends
+    to a number (``72s``) are removed and the number is kept.
+    """
+    lower = [n.strip().lower() for n in names]
+    ncol = len(names)
+    for _, fields in records:
+        fields.extend([""] * (ncol - len(fields)))
+    daily = [i for i, n in enumerate(lower) if n.startswith("daily")]
+    kept, row_type = [], ""
+    if "report_type" in lower:
+        ri = lower.index("report_type")
+        kept, row_type = [r for r in records if r[1][ri].strip().upper() == "SOD"], " (SOD)"
+    if not kept:
+        kept, row_type = [r for r in records if any(r[1][i] for i in daily)], ""
+    if not kept:
+        raise ValueError("This NOAA LCD file has no daily summary (SOD) rows.")
+
+    used = [i for i in daily if lower[i] in LCD_COLUMNS or any(f[i] for _, f in kept)]
+    meta = [i for i, n in enumerate(lower) if n == "date" or n.upper() in NOAA_META_COLUMNS]
+    columns = sorted(meta + used)
+    new_names = [LCD_COLUMNS.get(lower[i]) or (names[i] if i in used else names[i].upper()) for i in columns]
+    station = lower.index("station") if "station" in lower else None
+
+    def mark(fields: List[str], name: str, flags: str) -> None:
+        if "s" in flags:
+            counts = flagged.setdefault(fields[station] if station is not None else "", {})
+            counts[name] = counts.get(name, 0) + 1
+
+    numeric = {i for i in used if lower[i] != "dailyweather"}
+    flagged: Dict[str, Dict[str, int]] = {}
+    out = []
+    for line_no, fields in kept:
+        row = []
+        for i, name in zip(columns, new_names):
+            v = fields[i]
+            if i in numeric and v:
+                m = _LCD_FLAG_RE.match(v)
+                if m:
+                    v = m.group(1)
+                    mark(fields, name, m.group(2))
+                elif v == "M" or v == "*":
+                    v = ""
+                elif _LCD_TRACE_RE.match(v):
+                    mark(fields, name, v)
+                    v = "T"
+            row.append(v)
+        out.append((line_no, row))
+    records[:] = out
+    return new_names, row_type, flagged
+
+
+def _finish_lcd(st: Dict[str, Any], rows: int, row_type: str, flagged: Dict[str, int]) -> None:
+    """Units of the LCD-only columns, and what the import did."""
+    temperature = st["sourceUnits"]["temperature"]
+    for c in st["columns"]:
+        if not c["numeric"]:
+            continue
+        if c["name"] in ("DEWPOINT", "DailyAverageWetBulbTemperature"):
+            c["kind"], c["unit"] = "temperature", temperature
+        elif c["name"].startswith("DailyDeparture") and c["name"].endswith("Temperature"):
+            c["unit"] = f"Δ{temperature}"
+        elif c["name"] == "RH":
+            c["unit"] = "%"
+    st["cleanups"]["suspect_values"] = flagged
+    st["warnings"][:0] = [f"Extracted {rows:,} daily summary{row_type} rows from NOAA LCD export."] + [
+        f"{n} {name} value(s) carry a NOAA suspect flag (s); values were kept." for name, n in flagged.items()]
+
+
+def _finish_summaries(stations: List[Dict[str, Any]], is_noaa: bool, note: str) -> None:
+    """Units, names and default columns of monthly or annual summary stations.
+
+    One export uses one unit system, so evidence is pooled across its stations.
+    """
+    units: Dict[str, Any] = {"system": "unknown", "confidence": "default", "evidence": []}
+    if is_noaa:
+        pool: Dict[str, List[float]] = {}
+        for st in stations:
+            for name in ("TMAX", "TAVG", "TMIN", "TOBS", "EMXT", "PRCP"):
+                pool.setdefault(name, []).extend(
+                    v for r in st["rows"] if isinstance(v := r.get(name), float))
+        units = _infer_summary_units(pool, stations[0]["kind"] == "annual_series")
+    for st in stations:
+        for c in st["columns"]:
+            if c.get("numeric"):
+                c["kind"], c["unit"] = _summary_column(c["name"], units)
+        st["primaryColumn"] = primary = _default_column(st["columns"])
+        st["sourceUnits"] = dict(units, evidence=list(units["evidence"]))
+        if not is_noaa:
+            unit = next((c["unit"] for c in st["columns"] if c["name"] == primary), None) or ""
+            if unit in ("°F", "in", "°C", "mm"):
+                metric = unit in ("°C", "mm")
+                st["sourceUnits"] = {
+                    "system": "metric" if metric else "imperial", "temperature": "°C" if metric else "°F",
+                    "precipitation": "mm" if metric else "in", "snow": "mm" if metric else "in",
+                    "confidence": "inferred", "evidence": [f"named in the column {primary}"]}
+        full = st.get("fullName")
+        if full and "," not in full and not full.isupper():
+            st["name"] = full  # already written for people, e.g. "LaGuardia"
+        default = f" {primary} is analyzed unless you choose another column." if primary else ""
+        st["warnings"].insert(0, note + default)
+
+
 def _shift_repair(names: List[str], fields: List[str], line_no: int,
                   date_idx: int, apply: bool) -> Dict[str, Any]:
     """Log a shifted row and apply the repair in place only if no data would be lost."""
@@ -681,6 +1064,8 @@ def _parse_table(
     delimiter: str,
 ) -> Dict[str, Any]:
     file_warnings: List[str] = []
+    #: Notes and row counts of an LCD export.
+    lcd: Optional[Tuple[str, Dict[str, Dict[str, int]]]] = None
     header_fields = records[0][1]
     has_header = not all(_looks_numeric(t) or _is_date_text(t) for t in header_fields if t)
     if has_header:
@@ -688,23 +1073,46 @@ def _parse_table(
         del records[0]
     else:
         names, is_noaa = _normalise_header([f"Column {i + 1}" for i in range(len(header_fields))], column_mapping)
+    period = "daily"
+    summary_note = ""
+    if has_header and format_mode != "generic" and _is_lcd(names):
+        names, row_type, flagged = _extract_lcd(names, records)
+        lcd, is_noaa = (row_type, flagged), True
+    elif has_header and format_mode != "noaa_daily":
+        month_note = _convert_months(names, records)
+        if month_note:
+            period, summary_note = "monthly", month_note
+            is_noaa = any(map(_is_summary_element, names))
+            if is_noaa:
+                names = [n.upper() if _is_summary_element(n) else n for n in names]
     if format_mode == "noaa_daily":
         is_noaa = True
     elif format_mode == "generic":
         is_noaa = False
 
+    date_idx = names.index("DATE") if period == "monthly" else _find_date_column(names, records, date_order)
+    if period == "daily" and lcd is None and has_header and date_idx is not None and format_mode != "noaa_daily":
+        dates_ = _column_values(records, date_idx)
+        if dates_ and sum(map(_is_year, dates_)) >= 0.9 * len(dates_):
+            is_noaa = is_noaa or (format_mode != "generic" and any(
+                n != names[date_idx] and _is_summary_element(n) for n in names))
+            period = "annual"
+            summary_note = "Read as an annual summary, one row per year."
     ncol = len(names)
-    date_idx = _find_date_column(names, records, date_order)
     station_idx = names.index("STATION") if is_noaa and "STATION" in names else None
-    if date_idx is not None:
+    if period != "daily":
+        station_idx = _name_station_columns(names, records)
+    if period != "monthly" and date_idx is not None:
         _expand_years(records, date_idx, station_idx)
-    if date_order == "auto":
+    if date_order == "auto" and period == "daily":
         date_order, ambiguous = _detect_date_order(
             f[date_idx] for _, f in records if date_idx is not None and date_idx < len(f))
         if ambiguous:
             file_warnings.append("The dates do not show whether the day or the month comes first; "
                                  "they were read as month/day/year.")
-    kind = "noaa_daily" if is_noaa else "generic"
+    elif date_order == "auto":
+        date_order = "mdy"
+    kind = "noaa_monthly" if period == "monthly" else "noaa_daily" if is_noaa else "generic"
 
     # Assign each repair alongside its row, including inherited station IDs.
     groups: Dict[str, List[Tuple[int, List[str]]]] = {}
@@ -716,7 +1124,7 @@ def _parse_table(
         if len(fields) < ncol:
             fields.extend([""] * (ncol - len(fields)))
         repair = None
-        if date_idx and fields[0] != last_station and parse_date(fields[0], date_order) is not None:
+        if period != "monthly" and date_idx and fields[0] != last_station and parse_date(fields[0], date_order) is not None:
             if parse_date(fields[date_idx], date_order) is None:
                 repair = _shift_repair(names, fields, line_no, date_idx, repair_shifted_rows)
         if len(fields) > ncol:
@@ -741,19 +1149,41 @@ def _parse_table(
     if width_issues:
         file_warnings.append(f"{width_issues} row(s) had extra non-empty fields that were ignored.")
 
+    sentinels = (GENERIC_NUMERIC_SENTINELS if not is_noaa
+                 else NOAA_NUMERIC_SENTINELS if period == "daily" else SUMMARY_NUMERIC_SENTINELS)
     stations = []
     for key, group in groups.items():
-        stations.append(_build_table_station(
+        rows = len(group)
+        station = _build_table_station(
             names, group, kind, filename, None if key == "__single__" else key,
-            date_idx, date_order, group_repairs[key], len(groups) > 1,
-        ))
+            date_idx, date_order, group_repairs[key], len(groups) > 1, is_noaa, sentinels, period,
+        )
+        if lcd is not None:
+            _finish_lcd(station, rows, lcd[0], lcd[1].get("" if key == "__single__" else key, {}))
+        stations.append(station)
 
     # Annual series written as dated tables (e.g. "date,tmin" with one row per year).
-    for st in stations:
-        _maybe_mark_annual(st)
+    if period == "daily" and lcd is None:
+        for st in stations:
+            _maybe_mark_annual(st)
+    elif period == "annual":
+        for st in stations:
+            if all(r[st["dateColumn"]].endswith("-01-01") for r in st["rows"]):
+                _mark_annual(st)
+        if is_noaa and all(st["kind"] == "annual_series" for st in stations):
+            _finish_summaries(stations, True, summary_note)
+            for st in stations:
+                st["layout"] = "noaa_annual_summary"
+        else:
+            for st in stations:
+                if st["kind"] == "annual_series":
+                    st["warnings"].append(_ANNUAL_NOTE)
+    elif period == "monthly":
+        _finish_summaries(stations, is_noaa, summary_note)
 
     if len(stations) > 1:
-        file_warnings.append(f"Split into {len(stations)} stations by the STATION column.")
+        column = names[station_idx] if station_idx is not None else "STATION"
+        file_warnings.append(f"Split into {len(stations)} stations by the {column} column.")
         _dedupe_station_names(stations)
 
     return {"stations": stations, "warnings": file_warnings, "date_order": date_order, "kind": kind,
@@ -770,13 +1200,12 @@ def _dedupe_station_names(stations: List[Dict[str, Any]]) -> None:
 
 
 def _numeric_column(
-    body: List[Tuple[int, List[str]]], ci: int, name: str, is_noaa: bool,
+    body: List[Tuple[int, List[str]]], ci: int, name: str, is_noaa: bool, sentinels: Sequence[float],
     dropped: set, cleanups: Dict[str, Any], first_seen: Dict[str, Dict[str, Tuple[int, int]]],
 ) -> Optional[List[Optional[float]]]:
     """Convert once while testing the 80% rule. Discard tentative cleanups for text."""
     upper = name.upper()
     trace = upper in TRACE_COLUMNS
-    sentinels = NOAA_NUMERIC_SENTINELS if is_noaa else GENERIC_NUMERIC_SENTINELS
     values: List[Optional[float]] = [None] * len(body)
     counts: Dict[str, int] = {}
     first = {}
@@ -833,6 +1262,9 @@ def _build_table_station(
     date_order: str,
     repairs: List[Dict[str, Any]],
     multi: bool,
+    is_noaa: bool,
+    sentinels: Sequence[float],
+    period: str,
 ) -> Dict[str, Any]:
     warnings: List[str] = []
     cleanups: Dict[str, Any] = {
@@ -843,7 +1275,6 @@ def _build_table_station(
         "duplicate_dates": 0,
         "non_numeric_values": {},
     }
-    is_noaa = kind == "noaa_daily"
     date_name = names[date_idx] if date_idx is not None else None
     text_cols = {n for n in names if n.upper() in NOAA_META_COLUMNS or n.upper().endswith("_ATTRIBUTES")}
     dropped = set()
@@ -851,7 +1282,7 @@ def _build_table_station(
     if date_idx is not None:
         seen_dates = set()
         for i, (_, fields) in enumerate(body):
-            iso = _iso_date(fields[date_idx], date_order)
+            iso = (fields[date_idx] or None) if period == "monthly" else _iso_date(fields[date_idx], date_order)
             if iso is None:
                 cleanups["unparseable_dates"] += 1
                 dropped.add(i)
@@ -873,7 +1304,7 @@ def _build_table_station(
             continue
         values = None
         if n not in text_cols:
-            values = _numeric_column(body, ci, n, is_noaa, dropped, cleanups, first_seen)
+            values = _numeric_column(body, ci, n, is_noaa, sentinels, dropped, cleanups, first_seen)
         if values is not None:
             numeric_cols.add(n)
         else:
@@ -922,7 +1353,8 @@ def _build_table_station(
     # Quality flags from NOAA *_ATTRIBUTES ("mflag,qflag,sflag[,time]").
     flagged: Dict[str, int] = {}
     for n in names:
-        if n.upper().endswith("_ATTRIBUTES"):
+        # The summaries' attributes are laid out differently for each element.
+        if period == "daily" and n.upper().endswith("_ATTRIBUTES"):
             base = n[: -len("_ATTRIBUTES")]
             cnt = 0
             for attr in columns[n]:
@@ -1003,6 +1435,9 @@ def _build_table_station(
     }
 
 
+_ANNUAL_NOTE = "One row per year: treated as an annual series."
+
+
 def _maybe_mark_annual(station: Dict[str, Any]) -> None:
     """Re-label a dated table with exactly one row per year as an annual series.
 
@@ -1019,9 +1454,18 @@ def _maybe_mark_annual(station: Dict[str, Any]) -> None:
         return
     if not all(r[dc][5:] == "01-01" for r in rows):
         return
+    _mark_annual(station)
+    station["warnings"].append(_ANNUAL_NOTE)
+
+
+def _mark_annual(station: Dict[str, Any]) -> None:
+    """Turn rows dated January 1st into a ``YEAR`` series, keeping every numeric column."""
+    dc = station["dateColumn"]
+    rows = station["rows"]
     numeric = [c["name"] for c in station["columns"] if c.get("numeric")]
-    if not numeric:
+    if not numeric or not rows:
         return
+    years = [int(r[dc][:4]) for r in rows]
     new_rows = []
     for r, y in zip(rows, years):
         nr = {"YEAR": y}
@@ -1040,7 +1484,6 @@ def _maybe_mark_annual(station: Dict[str, Any]) -> None:
     station["sourceUnits"] = {"system": "unknown", "confidence": "default", "evidence": []}
     station["dateRange"] = {"start": str(years[0]), "end": str(years[-1]),
                             "years": [years[0], years[-1]], "count": len(years)}
-    station["warnings"].append("One row per year: treated as an annual series.")
 
 
 # ---------------------------------------------------------------------------

@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import json
 import traceback
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, jsonable
-from .indices import ANNUAL_VARIABLES, compute_annual_index, compute_annual_variable
+from ._util import DailyCalendar, MonthlyCalendar, jsonable
+from .indices import ANNUAL_VARIABLES, compute_annual_index, compute_annual_variable, compute_monthly_index
 from .noaa import parse_delimited_text
 from .quality import BREAK_YEAR_TOLERANCE, compute_coverage, homogeneity_check
 from .spectral import compute_mesa
@@ -55,9 +55,9 @@ _PREVIEW: List[Dict[str, Any]] = []
 # Entries for a station are dropped whenever that station is (re)cached.
 _ANNUAL_CACHE: Dict[tuple, Dict[str, Any]] = {}
 
-# Daily values on a contiguous calendar, keyed by station id. Building one walks
+# Daily (or monthly) values on a contiguous calendar, keyed by station id. Building one walks
 # every row, so all analyses of a station share it until the station is (re)cached.
-_CALENDARS: Dict[str, DailyCalendar] = {}
+_CALENDARS: Dict[str, Union[DailyCalendar, MonthlyCalendar]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -118,14 +118,15 @@ def _cache_station(st: Dict[str, Any]) -> None:
         del _ANNUAL_CACHE[k]
 
 
-def _calendar(st: Dict[str, Any]) -> Optional[DailyCalendar]:
-    """The shared calendar of a cached daily station, or ``None`` if it cannot have one."""
+def _calendar(st: Dict[str, Any]) -> Any:
+    """The shared calendar of a cached daily or monthly station, or ``None`` if it cannot have one."""
     sid = st.get("id")
     if sid is None or _STATIONS.get(sid) is not st or st.get("kind") == "annual_series":
         return None
     if sid not in _CALENDARS:
         try:
-            _CALENDARS[sid] = DailyCalendar(st["rows"], date_column=st.get("dateColumn") or "DATE")
+            layout = MonthlyCalendar if st.get("kind") == "noaa_monthly" else DailyCalendar
+            _CALENDARS[sid] = layout(st["rows"], date_column=st.get("dateColumn") or "DATE")
         except ValueError:
             return None  # the analysis itself reports the problem
     return _CALENDARS[sid]
@@ -162,7 +163,26 @@ _INDEX_KEYS = ("year_start", "year_end", "threshold", "display_units", "min_vali
                "value_column", "custom_index")
 
 
+def _monthly_index(st: Dict[str, Any], p: Dict[str, Any], column: Optional[str] = None,
+                   season: Optional[str] = None) -> Dict[str, Any]:
+    """Annual or seasonal values of a monthly station (``value_column``, ``season``)."""
+    column = column or p.get("value_column") or st.get("primaryColumn")
+    if not column:
+        raise ValueError("Choose a numeric column to analyze.")
+    return compute_monthly_index(
+        st["rows"], st["columns"], column, season or p.get("season") or "Annual",
+        source_units=st.get("sourceUnits") or "imperial",
+        date_column=st.get("dateColumn") or "DATE",
+        calendar=_calendar(st),
+        **{k: p[k] for k in ("year_start", "year_end", "display_units", "min_valid_fraction") if p.get(k) is not None},
+    )
+
+
 def _index_for(st: Dict[str, Any], p: Dict[str, Any], index_type: Optional[str] = None) -> Dict[str, Any]:
+    """The annual values to analyse. Monthly and annual files have no daily index,
+    so they use ``value_column`` (default: the station's primary column)."""
+    if st.get("kind") == "noaa_monthly":
+        return _monthly_index(st, p)
     it = index_type or p.get("index_type") or ("annual_series" if st.get("kind") == "annual_series" else "hot")
     if st.get("kind") == "annual_series":
         it = "annual_series"
@@ -280,7 +300,9 @@ def _variable_homogeneity(st: Dict[str, Any], variable: Optional[str], p: Dict[s
 
     Returns ``{"homogeneity", "series"}`` where ``series`` is the station's
     own annual series (``years``, ``values``, ``unit``, ``variable``) so the
-    UI can plot it directly. Annual-series stations use their values as-is.
+    UI can plot it directly. Annual-series stations use their values as-is and
+    monthly stations the annual mean or total of ``variable``. References
+    without that column are left out.
     """
     ref_idx: List[Dict[str, Any]] = []
     ref_ids: List[Any] = []
@@ -289,13 +311,28 @@ def _variable_homogeneity(st: Dict[str, Any], variable: Optional[str], p: Dict[s
         series = {"variable": idx["variable"], "label": idx["label"], "aggregate": "annual series",
                   "unit": idx["unit"], "years": idx["years"], "values": idx["values"]}
         for r in refs:
-            if r.get("kind") == "annual_series":
+            if r.get("kind") != "annual_series":
+                continue
+            try:
                 ref_idx.append(_index_for(r, p, "annual_series"))
                 ref_ids.append(r.get("id"))
+            except ValueError:
+                continue
+    elif st.get("kind") == "noaa_monthly":
+        # Homogeneity is a property of the station, so it is tested on whole years.
+        series = _monthly_index(st, p, variable, "Annual")
+        for r in refs:
+            if r.get("kind") != "noaa_monthly":
+                continue
+            try:
+                ref_idx.append(_monthly_index(r, p, series["variable"], "Annual"))
+                ref_ids.append(r.get("id"))
+            except ValueError:
+                continue
     else:
         series = _annual_variable(st, str(variable).upper(), p)
         for r in refs:
-            if r.get("kind") == "annual_series":
+            if r.get("kind") in ("annual_series", "noaa_monthly"):
                 continue
             try:
                 ref_idx.append(_annual_variable(r, series["variable"], p))
@@ -379,7 +416,10 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
     total (PRCP), relative to the median of the reference stations when
     given; ``series`` then holds the station's annual values for plotting.
     ``homogeneity_variables: [...]`` runs the same check for several
-    variables at once (``homogeneity_by_variable``)."""
+    variables at once (``homogeneity_by_variable``).
+
+    Monthly stations accept any numeric column as a variable, and coverage
+    counts months. Annual series use ``value_column``."""
     st = _station(p)
     out: Dict[str, Any] = {"station_id": st.get("id"), "repairs": st.get("repairs", []),
                            "warnings": st.get("warnings", []), "coverage": None, "homogeneity": None}
@@ -391,7 +431,10 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
             calendar=_calendar(st),
         )
     h = p.get("homogeneity")
-    variable = str(p.get("variable") or "").upper()
+    monthly = st.get("kind") == "noaa_monthly"
+    variable = str(p.get("variable") or "")
+    if not monthly:
+        variable = variable.upper()
     refs: Optional[List[Dict[str, Any]]] = None
 
     def ref_stations() -> List[Dict[str, Any]]:
@@ -403,7 +446,7 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
 
     if isinstance(h, dict) and "values" in h:
         out["homogeneity"] = homogeneity_check(h["years"], h["values"], h.get("reference_series"))
-    elif h and (variable in ANNUAL_VARIABLES or (variable and st.get("kind") == "annual_series")):
+    elif h and (monthly or variable in ANNUAL_VARIABLES or (variable and st.get("kind") == "annual_series")):
         res = _variable_homogeneity(st, variable, p, ref_stations())
         out["homogeneity"], out["series"] = res["homogeneity"], res["series"]
     elif h:
@@ -422,7 +465,7 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
                 by_var["series"] = {"error": str(exc)}
         else:
             for v in hv:
-                v = str(v).upper()
+                v = str(v) if monthly else str(v).upper()
                 try:
                     by_var[v] = _variable_homogeneity(st, v, p, ref_stations())
                 except Exception as exc:  # e.g. the station has no such column
@@ -435,7 +478,7 @@ def api_quality(p: Dict[str, Any]) -> Dict[str, Any]:
 def api_index_and_trends(p: Dict[str, Any]) -> Dict[str, Any]:
     """Annual index -> trends (+ homogeneity). Payload: ``{station|station_id,
     index_type, year_start?, year_end?, threshold?, custom_index?, display_units?,
-    min_valid_fraction?, window_days?, gaussian_window?, gaussian_sigma?,
+    value_column?, season?, min_valid_fraction?, window_days?, gaussian_window?, gaussian_sigma?,
     reference_station_ids?}``."""
     st = _station(p)
     idx = _index_for(st, p)
@@ -503,6 +546,8 @@ def api_spells(p: Dict[str, Any]) -> Dict[str, Any]:
     st = _station(p)
     if st.get("kind") == "annual_series":
         raise ValueError("Spells need daily data, but this file holds one value per year.")
+    if st.get("kind") == "noaa_monthly":
+        raise ValueError("Spells need daily data, but this file holds one value per month.")
     if not p.get("target"):
         raise ValueError("Provide 'target'.")
     air_mass = None

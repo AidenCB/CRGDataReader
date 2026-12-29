@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, annual_grid, clean_float, days_in_year, find_column, to_list
+from ._util import DailyCalendar, MonthlyCalendar, annual_grid, clean_float, find_column, to_list
 from .indices import ANNUAL_VARIABLES
 
 __all__ = ["compute_coverage", "homogeneity_check", "pettitt_test", "snht_test", "snht_critical_value"]
@@ -65,9 +65,12 @@ def compute_coverage(
     year_end: Optional[int] = None,
     date_column: str = "DATE",
     min_valid_fraction: float = DEFAULT_MIN_VALID_FRACTION,
-    calendar: Optional[DailyCalendar] = None,
+    calendar: Union[DailyCalendar, MonthlyCalendar, None] = None,
 ) -> Dict[str, Any]:
-    """Per-variable completeness of a daily dataset.
+    """Per-variable completeness of a daily dataset, or a monthly one given its ``calendar``.
+
+    A monthly calendar counts months (12 a year) wherever this says days; the
+    result's ``period`` is ``"days"`` or ``"months"``.
 
     For each variable and each calendar year in ``[year_start, year_end]``:
 
@@ -97,11 +100,14 @@ def compute_coverage(
     years = list(range(y0, y1 + 1))
     record_days: Dict[int, int] = {y: (s.stop - s.start) for y, s in slices.items()}
 
+    begins, ends = cal.span
+    starts_late, ends_early = cal.partial_ends
+
     def boundary_reason(y: int) -> Optional[str]:
-        if y == rec_y0 and (cal.first.month, cal.first.day) != (1, 1):
-            return f"partial year: record begins {cal.first.isoformat()} ({record_days.get(y, 0)} days)"
-        if y == rec_y1 and (cal.last.month, cal.last.day) != (12, 31):
-            return f"partial year: record ends {cal.last.isoformat()} ({record_days.get(y, 0)} days)"
+        if y == rec_y0 and starts_late:
+            return f"partial year: record begins {begins} ({record_days.get(y, 0)} {cal.noun})"
+        if y == rec_y1 and ends_early:
+            return f"partial year: record ends {ends} ({record_days.get(y, 0)} {cal.noun})"
         if y < rec_y0 or y > rec_y1:
             return "outside record"
         return None
@@ -118,7 +124,7 @@ def compute_coverage(
         observed_total = 0
         span_total = 0
         for y in years:
-            expected = days_in_year(y)
+            expected = cal.expected(y)
             s = slices.get(y)
             observed = int(valid[s].sum()) if s is not None else 0
             span_total += record_days.get(y, 0)
@@ -130,7 +136,7 @@ def compute_coverage(
             if observed < min_valid_fraction * expected - 1e-9:
                 reason = boundary_reason(y)
                 if reason is None:
-                    reason = "no data" if observed == 0 else f"missing data ({observed} of {expected} days valid, {frac:.0%})"
+                    reason = "no data" if observed == 0 else f"missing data ({observed} of {expected} {cal.noun} valid, {frac:.0%})"
                 excluded.append({"year": y, "reason": reason, "observed": observed, "fraction": round(frac, 6)})
         # Report "tmax" as TMAX: that is the variable the indices read from it.
         canonical = var.upper()
@@ -150,8 +156,9 @@ def compute_coverage(
         "year_start": y0,
         "year_end": y1,
         "years": years,
-        "record_start": cal.first.isoformat(),
-        "record_end": cal.last.isoformat(),
+        "period": cal.noun,
+        "record_start": begins,
+        "record_end": ends,
         "min_valid_fraction": min_valid_fraction,
         "variables": out_vars,
     }

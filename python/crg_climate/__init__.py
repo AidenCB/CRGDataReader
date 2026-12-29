@@ -5,9 +5,9 @@ the browser through Pyodide.
 
 Modules
 -------
-noaa        Parse NOAA GHCN-Daily CSVs, annual ``.txt`` series and generic tables.
+noaa        Parse NOAA daily, LCD, monthly and annual CSVs, annual ``.txt`` series and generic tables.
 quality     Per-variable coverage and homogeneity (Pettitt + SNHT) tests.
-indices     Daily data -> annual indices (hot/cold days, precipitation, storms).
+indices     Daily or monthly data -> annual indices (hot/cold days, precipitation, storms).
 trends      Linear + Mann-Kendall/Theil-Sen trends, detrending, Gaussian low-pass.
 spells      Runs of consecutive hot, dry, ... or air-mass days, and what each day brings.
 spectral    Maximum Entropy (Burg) spectral analysis with red-noise significance.
@@ -15,7 +15,7 @@ wavelet     Morlet continuous wavelet transform (Torrence & Compo 1998).
 worker_api  JSON-in / JSON-out wrappers for the Web Worker.
 """
 
-from .indices import ANNUAL_VARIABLES, INDEX_TYPES, compute_annual_index, compute_annual_variable, convert_precip, convert_temperature
+from .indices import ANNUAL_VARIABLES, INDEX_TYPES, compute_annual_index, compute_annual_variable, compute_monthly_index, convert_precip, convert_temperature
 from .noaa import infer_source_units, parse_date, parse_delimited_text, short_station_name
 from .quality import compute_coverage, homogeneity_check, pettitt_test, snht_critical_value, snht_test
 from .spells import compute_spells, parse_air_mass_text, spell_days
@@ -37,6 +37,7 @@ __all__ = [
     "snht_critical_value",
     "compute_annual_index",
     "compute_annual_variable",
+    "compute_monthly_index",
     "ANNUAL_VARIABLES",
     "convert_temperature",
     "convert_precip",

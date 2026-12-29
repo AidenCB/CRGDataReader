@@ -1,4 +1,4 @@
-"""Shared helpers: daily calendars, annual grids, and JSON-safe conversion."""
+"""Shared helpers: daily and monthly calendars, annual grids, and JSON-safe conversion."""
 
 from __future__ import annotations
 
@@ -180,6 +180,8 @@ class DailyCalendar:
         absent from the file).
     """
 
+    noun = "days"
+
     def __init__(self, rows: Sequence[Dict[str, Any]], date_column: str = "DATE",
                  variables: Optional[Sequence[str]] = None):
         dated = []
@@ -211,6 +213,19 @@ class DailyCalendar:
             arr[idx] = col
             self.values[var] = arr
 
+    @staticmethod
+    def expected(year: int) -> int:
+        return days_in_year(year)
+
+    @property
+    def span(self) -> Tuple[str, str]:
+        return self.first.isoformat(), self.last.isoformat()
+
+    @property
+    def partial_ends(self) -> Tuple[bool, bool]:
+        """Whether the record starts after January 1st, and ends before December 31st."""
+        return (self.first.month, self.first.day) != (1, 1), (self.last.month, self.last.day) != (12, 31)
+
     def year_slices(self, year_start: int, year_end: int) -> Dict[int, slice]:
         """Index slice of every calendar year in ``[year_start, year_end]`` within the record."""
         out = {}
@@ -221,6 +236,72 @@ class DailyCalendar:
             if a < b:
                 out[y] = slice(a, b)
         return out
+
+
+class MonthlyCalendar:
+    """Monthly values laid out with one slot per month; the monthly :class:`DailyCalendar`.
+
+    ``first`` and ``last`` are the first day of the first and last month.
+    """
+
+    noun = "months"
+
+    def __init__(self, rows: Sequence[Dict[str, Any]], date_column: str = "DATE",
+                 variables: Optional[Sequence[str]] = None):
+        dated = []
+        for r in rows:
+            text = str(r.get(date_column) or "")
+            try:
+                d = date.fromisoformat(f"{text[:7]}-01")
+            except ValueError:
+                continue
+            dated.append((d.year * 12 + d.month - 1, r))
+        if not dated:
+            raise ValueError("No dated rows found.")
+        dated.sort(key=lambda t: t[0])
+        self.month0, last = dated[0][0], dated[-1][0]
+        self.first = date(self.month0 // 12, self.month0 % 12 + 1, 1)
+        self.last = date(last // 12, last % 12 + 1, 1)
+        slots = np.arange(self.month0, last + 1)
+        self.year = slots // 12
+        if variables is None:
+            variables = sorted({k for _, r in dated for k, v in r.items()
+                                if k != date_column and isinstance(v, (int, float)) and not isinstance(v, bool)})
+        idx = np.array([m - self.month0 for m, _ in dated])
+        self.values: Dict[str, np.ndarray] = {}
+        for var in variables:
+            arr = np.full(slots.size, np.nan)
+            arr[idx] = np.array([_num(r.get(var)) for _, r in dated], dtype=float)
+            self.values[var] = arr
+
+    @staticmethod
+    def expected(year: int) -> int:
+        return 12
+
+    @property
+    def span(self) -> Tuple[str, str]:
+        return self.first.isoformat()[:7], self.last.isoformat()[:7]
+
+    @property
+    def partial_ends(self) -> Tuple[bool, bool]:
+        return self.first.month != 1, self.last.month != 12
+
+    def period_slices(self, year_start: int, year_end: int, first_month: int = 1, months: int = 12) -> Dict[int, slice]:
+        """Slots of the period starting in ``first_month`` for each year, clipped to the record.
+
+        ``first_month`` may be 0: the December before January.
+        """
+        out = {}
+        for y in range(year_start, year_end + 1):
+            a = y * 12 + first_month - 1 - self.month0
+            b = min(a + months, self.year.size)
+            a = max(a, 0)
+            if a < b:
+                out[y] = slice(a, b)
+        return out
+
+    def year_slices(self, year_start: int, year_end: int) -> Dict[int, slice]:
+        return self.period_slices(year_start, year_end)
 
 
 def _num(v: Any) -> float:

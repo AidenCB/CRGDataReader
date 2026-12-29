@@ -8,10 +8,26 @@ Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Py
 
 ## What it does
 
-- **Import & spreadsheet:** Opens NOAA GHCN-Daily CSVs (auto-splitting multi-station exports, repairing shifted rows, and inferring units), Excel workbooks (`.xlsx`/`.xls`), pre-computed annual `.txt` series, and generic tables with column mapping. Includes a virtualized spreadsheet for sorting, filtering, editing, and exporting large daily tables, with local browser autosave.
-- **Data quality:** Checks yearly coverage per variable (`TMAX`, `TMIN`, `PRCP`, `SNOW`, `SNWD`, `TAVG`) with an 80% valid-day threshold, and runs Pettitt and SNHT changepoint detection (with pairwise checks across loaded stations) to flag likely station moves or instrument changes.
+- **Import & spreadsheet:** Opens the main NOAA climate CSVs (see [Supported files](#supported-files)), Excel workbooks (`.xlsx`/`.xls`), pre-computed annual `.txt` series, and generic tables with column mapping. Includes a virtualized spreadsheet for sorting, filtering, editing, and exporting large daily tables, with local browser autosave.
+- **Data quality:** Checks yearly coverage per variable (`TMAX`, `TMIN`, `PRCP`, `SNOW`, `SNWD`, `TAVG`) with an 80% valid-day (or valid-month) threshold, and runs Pettitt and SNHT changepoint detection (with pairwise checks across loaded stations) to flag likely station moves or instrument changes.
 - **Climate trends:** Built-in and customizable indices for Hot Days (`TMAX > 95th percentile`), Cold Days (`TMIN < 5th percentile`), Annual Precipitation, Heavy Rain Days (`> 1 in`), and 5-Day Storms (`> 3 in`). Computes linear regression, Mann-Kendall, Theil-Sen slope, linear detrending, Gaussian smoothing, and multi-station comparisons, with CSV and PNG export. Significance accounts for autocorrelation by default (effective sample size for the linear test, Hamed-Rao for Mann-Kendall), with a toggle for the raw p-values. When a station has a detected break, the trends before and after it are shown separately.
 - **Cycles:** Maximum Entropy Spectral Analysis (MESA / Burg, FPE/AIC order selection, 95% AR(1) red-noise reference) and Morlet Continuous Wavelet Transform (Torrence & Compo, 95% significance contours, Cone of Influence, Global Wavelet Power), with series and figure export.
+
+## Supported files
+
+NOAA files are recognized from their columns, split by station, and given units automatically:
+
+| File | Read as |
+|---|---|
+| GHCN-Daily | Daily. Shifted rows are repaired |
+| Local Climatological Data (LCD) | Daily. Only the daily summary (`SOD`) rows are kept, with columns renamed to `TMAX`, `TMIN`, `TAVG`, `PRCP`, `SNOW`, `SNWD`, `DEWPOINT`, `RH` and `AWND`. NOAA's letter flags are removed (`72s` becomes 72) and trace amounts become 0 |
+| Global Summary of the Month (GSOM / GHCN-Monthly), `DATE` as `YYYY-MM` | Monthly |
+| Homogenized monthly temperatures (GHCNm v4, USHCN) with `year` and `month` columns | Monthly. `temp_f_adj` or `temp_c_adj` is analyzed first when present |
+| Global Summary of the Year (GSOY), `DATE` as `YYYY` | Annual, keeping every numeric column |
+
+Excel workbooks, annual `.txt` series and generic tables also work.
+
+Monthly files are combined into annual or seasonal values for any numeric column: temperatures are averaged, while precipitation, snowfall and day counts are summed. A year needs at least 10 of its 12 months and a season all 3. December counts toward the following winter. Compare All works within one kind of file (daily, monthly or annual).
 
 ## Fetching NOAA station data
 
@@ -30,12 +46,12 @@ python3 scripts/fetch_ghcnd.py USW00094728 USW00014732 --start 1980 --end 2010 -
 | `list_data_files` | Lists the `.csv`, `.tsv`, `.txt` and `.cal3` files in the data folder |
 | `inspect_file` | Stations, dates, columns, units, repaired rows and warnings |
 | `check_quality` | Missing data, and sudden shifts from station moves or new instruments |
-| `analyze_trend` | Hot days, cold days, rain and storm indices with linear and Mann-Kendall trends |
+| `analyze_trend` | Hot days, cold days, rain and storm indices, or any column of a monthly or annual file, with linear and Mann-Kendall trends |
 | `find_cycles` | MESA and wavelet cycles |
 | `analyze_spells` | Runs of consecutive hot, dry or air-mass days: trends, persistence, and extremes by day in the run |
-| `compare_stations` | One index across several stations over their shared years |
+| `compare_stations` | One index or column across several stations over their shared years |
 
-Hot and cold day cutoffs can use a fixed reference period (for example 1981–2010). Values are used as recorded: the tools detect equipment changes but do not correct for them. Excel files work only on the website.
+Hot and cold day cutoffs can use a fixed reference period (for example 1981–2010). Monthly and annual files are analyzed by `column`, with an optional `season` for monthly files. Values are used as recorded: the tools detect equipment changes but do not correct for them. For adjusted temperatures, use a homogenized GHCNm v4 file. Excel files work only on the website.
 
 `analyze_spells` works on weather alone, or with daily air masses from a [Spatial Synoptic Classification](https://sheridan.geog.kent.edu/ssc.html) `.cal3` file or a table with `DATE` and `AIR_MASS` columns. A missing day always ends a run.
 

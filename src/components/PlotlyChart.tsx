@@ -27,7 +27,8 @@ export interface PlotHandle {
 interface Props {
   data: PlotData[];
   layout: PlotLayout;
-  height: number;
+  /** Pixels, or a CSS length such as `clamp(...)` that the chart follows as the window changes. */
+  height: number | string;
   ariaLabel: string;
   className?: string;
 }
@@ -36,6 +37,9 @@ interface Props {
 interface Failure extends Pick<Props, 'data' | 'layout' | 'height'> {
   message: string;
 }
+
+/** Export height when a CSS-sized chart has no layout to measure. */
+const FALLBACK_HEIGHT = 420;
 
 const CONFIG = { displayModeBar: false, responsive: true, displaylogo: false, scrollZoom: false };
 
@@ -54,8 +58,8 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
         await Plotly.downloadImage(el.current, {
           format: 'png',
           filename,
-          width: Math.max(el.current.clientWidth, 720),
-          height,
+          width: Math.min(Math.max(el.current.clientWidth, 720), 1400),
+          height: typeof height === 'number' ? height : el.current.clientHeight || FALLBACK_HEIGHT,
           scale: 2,
         });
       }
@@ -67,8 +71,10 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
     let alive = true;
     loadPlotly()
       .then((Plotly) => {
-        if (alive && el.current) return Plotly.react(el.current, data, { ...layout, height, autosize: true }, CONFIG);
-        return undefined;
+        if (!alive || !el.current) return undefined;
+        // A height in the layout would stop Plotly from measuring the CSS-sized container.
+        const plotHeight = typeof height === 'number' ? height : undefined;
+        return Plotly.react(el.current, data, { ...layout, height: plotHeight, autosize: true }, CONFIG);
       })
       .catch((e: unknown) => {
         if (alive) setFailure({ message: e instanceof Error ? e.message : String(e), data, layout, height });
@@ -77,6 +83,26 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
       alive = false;
     };
   }, [data, layout, height, failed]);
+
+  // Follow the CSS size. Runs again with a new height, which also re-measures the chart.
+  useEffect(() => {
+    const node = el.current;
+    if (failed || !node || typeof height === 'number' || typeof ResizeObserver === 'undefined') return undefined;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        // Plotly rejects a chart that is not drawn yet, or is hidden. Drawing measures it anyway.
+        if (!node.classList.contains('js-plotly-plot') || !node.clientHeight) return;
+        plotlyPromise?.then((P) => P.Plots.resize(node)).catch(() => undefined);
+      });
+    });
+    observer.observe(node);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [height, failed]);
 
   useEffect(() => {
     const node = el.current;

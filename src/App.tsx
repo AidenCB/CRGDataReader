@@ -7,6 +7,7 @@ import { SpreadsheetTab } from './components/SpreadsheetTab';
 import { TrendsTab } from './components/TrendsTab';
 import { WorkspaceHeader } from './components/WorkspaceHeader';
 import { qualityRange, QualityContext, useQualityAll } from './state/quality';
+import { seriesColumn } from './state/indices';
 import type { SheetDoc, SheetSnapshot } from './state/sheet';
 import { syncStation } from './state/stations';
 import { deleteStation, loadSession, saveSettings, saveStation } from './state/storage';
@@ -45,16 +46,21 @@ function Workspace({ failedSyncs, onRetrySync }: { failedSyncs: FailedSync[]; on
   const tab = state.settings.tab;
   const visible = tab !== 'quality' ? null : scope.isCompare ? 'all' : scope.station?.id ?? null;
   const [first, last] = qualityRange(scope, tab);
-  const quality = useQualityAll(state.stations, first, last, state.settings.units, visible);
+  const quality = useQualityAll(state.stations, first, last, state.settings.units, visible, (st) => seriesColumn(state, scope, st));
   return (
     <QualityContext.Provider value={quality}>
       <WorkspaceHeader shiftedStations={quality.shifted} />
       <main className="ws-canvas" id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`}>
         <SyncNotice failed={failedSyncs} onRetry={onRetrySync} />
-        {tab === 'quality' && <QualityTab />}
-        {tab === 'sheet' && <SpreadsheetTab />}
-        {tab === 'trends' && <TrendsTab />}
-        {tab === 'cycles' && <CyclesTab />}
+        {tab === 'sheet' ? (
+          <SpreadsheetTab />
+        ) : (
+          <div className="ws-analysis">
+            {tab === 'quality' && <QualityTab />}
+            {tab === 'trends' && <TrendsTab />}
+            {tab === 'cycles' && <CyclesTab />}
+          </div>
+        )}
       </main>
     </QualityContext.Provider>
   );

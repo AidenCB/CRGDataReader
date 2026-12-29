@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type Dispatch, type ReactNode } from 'react';
 import { INDEX_ORDER, isExtreme } from '../lib/format';
 import { recalculate } from './formulas';
-import type { CustomAggregation, CycleSeries, DateRange, ExtremeType, HomogVariable, IndexType, Repair, Season, SourceUnits, StationKind, UnitSystem } from '../types';
+import type { CustomAggregation, CycleSeries, DateRange, ExtremeType, HomogVariable, IndexType, Repair, Season, SourceUnits, StationGroup, StationKind, UnitSystem } from '../types';
 import { HISTORY_LIMIT, type SheetDoc, type SheetSnapshot } from './sheet';
 
 export type Tab = 'quality' | 'sheet' | 'trends' | 'cycles';
@@ -64,6 +64,12 @@ export interface Settings {
   /** Judge trends by their autocorrelation-adjusted p-values. */
   adjustAutocorr: boolean;
   homogVar: HomogVariable;
+  /** Column analyzed in monthly and annual files. Empty: each file's own default. */
+  seriesColumn: { monthly: string; annual: string };
+  /** Months of the year combined into each value of a monthly file. */
+  monthlySeason: Season;
+  /** Which files Compare All shows when several kinds are loaded. */
+  compareGroup: StationGroup | null;
   cycles: { index: IndexType; series: CycleSeries; arOrder: number | null; criterion: 'fpe' | 'aic' };
 }
 
@@ -85,6 +91,9 @@ export const DEFAULT_SETTINGS: Settings = {
   layers: { annual: true, trend: true, gauss: true, resid: false },
   adjustAutocorr: true,
   homogVar: 'TMIN',
+  seriesColumn: { monthly: '', annual: '' },
+  monthlySeason: 'Annual',
+  compareGroup: null,
   cycles: { index: 'hot', series: 'residuals', arOrder: null, criterion: 'fpe' },
 };
 
@@ -108,6 +117,8 @@ export function restoreSettings(saved: StoredOptions<Settings> | null): Settings
       storm5: { ...d.thresholds.storm5, ...thresholds?.storm5 },
     },
     layers: { ...d.layers, ...saved?.layers },
+    seriesColumn: { ...d.seriesColumn, ...saved?.seriesColumn },
+    monthlySeason: saved?.monthlySeason ?? d.monthlySeason,
     cycles: { ...d.cycles, ...saved?.cycles, index: cycleIndex && INDEX_ORDER.includes(cycleIndex) ? cycleIndex : d.cycles.index },
     customIndex: {
       ...d.customIndex, ...custom,
@@ -283,7 +294,24 @@ export function useStore(): StoreValue {
 function lastCompleteYear(r: DateRange): number {
   const end = r.end;
   if (end.length === 4) return Number(end);
-  return end.endsWith('-12-31') ? r.years[1] : r.years[1] - 1;
+  return end.endsWith(end.length === 7 ? '-12' : '-12-31') ? r.years[1] : r.years[1] - 1;
+}
+
+export function stationGroup(st: StationMeta): StationGroup {
+  return st.kind === 'annual_series' ? 'annual' : st.kind === 'noaa_monthly' ? 'monthly' : 'daily';
+}
+
+const GROUPS: StationGroup[] = ['daily', 'monthly', 'annual'];
+
+/** The kinds of file with at least two stations to compare. */
+export function comparableGroups(stations: StationMeta[]): StationGroup[] {
+  return GROUPS.filter((g) => stations.filter((s) => stationGroup(s) === g).length > 1);
+}
+
+function activeGroup(stations: StationMeta[], preferred: StationGroup | null): StationGroup {
+  const groups = comparableGroups(stations);
+  if (preferred && groups.includes(preferred)) return preferred;
+  return groups[0] ?? GROUPS.find((g) => stations.some((s) => stationGroup(s) === g)) ?? 'daily';
 }
 
 export interface Scope {
@@ -292,6 +320,9 @@ export interface Scope {
   yearEnd: number;
   common: [number, number] | null;
   isCompare: boolean;
+  /** The kind of file Compare All works with, and its stations. */
+  group: StationGroup;
+  members: StationMeta[];
   station: StationMeta | null;
   units: UnitSystem;
 }
@@ -309,9 +340,10 @@ export function computeScope(state: AppState): Scope {
     yearStart = Math.min(Math.max(yearStart, bounds[0]), bounds[1]);
     yearEnd = Math.min(Math.max(yearEnd, yearStart), bounds[1]);
   }
-  // Compare All only compares daily stations, so their overlap is the common period.
-  const daily = stations.filter((s) => s.kind !== 'annual_series' && s.dateRange).map((s) => s.dateRange as DateRange);
-  const forCommon = daily.length ? daily : ranges;
+  // Only the compared stations decide the common period.
+  const group = activeGroup(stations, settings.compareGroup);
+  const members = stations.filter((s) => stationGroup(s) === group);
+  const forCommon = members.map((s) => s.dateRange).filter((r): r is DateRange => !!r);
   let common: [number, number] | null = null;
   if (forCommon.length) {
     const c0 = Math.max(yearStart, ...forCommon.map((r) => r.years[0]));
@@ -320,7 +352,7 @@ export function computeScope(state: AppState): Scope {
   }
   const isCompare = settings.selected === 'all' && stations.length > 1;
   const station = isCompare ? null : stations.find((s) => s.id === settings.selected) ?? stations[0] ?? null;
-  return { bounds, yearStart, yearEnd, common, isCompare, station, units: settings.units };
+  return { bounds, yearStart, yearEnd, common, isCompare, group, members, station, units: settings.units };
 }
 
 export function useScope(): Scope {

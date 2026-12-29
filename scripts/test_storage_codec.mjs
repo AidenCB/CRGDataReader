@@ -86,6 +86,16 @@ test('ymd: other values fall back to arr', () => {
   }
 });
 
+test('ymd: months of a monthly file survive as plain values', () => {
+  const months = ['1950-01', null, '1950-12', '2024-02'];
+  checkColumn('date', months, 'arr');
+  const base = snapOf([{ ...col('d', 'date'), kind: 'month' }, col('t', 'decimal')],
+    months.map((d, i) => ({ id: i + 1, c: { d, t: 50.25 + i } })));
+  const { decoded } = roundTrip(station(base));
+  assert.deepStrictEqual(decoded.sheet.current.rows.map((r) => r.c.d), months);
+  assert.equal(decoded.sheet.current.columns[0].kind, 'month');
+});
+
 test('dict: index width and limits by number of distinct values', () => {
   const distinct = (n) => [null, ...Array.from({ length: n }, (_, i) => `v${i}`), 'v0', null];
   for (const [n, type] of [

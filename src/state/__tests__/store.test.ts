@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PyStation } from '../../types';
 import { HISTORY_LIMIT, sheetFromStation } from '../sheet';
-import { computeScope, INITIAL_STATE, reducer, type StationMeta } from '../store';
+import { comparableGroups, computeScope, INITIAL_STATE, reducer, type StationMeta } from '../store';
 
 function makeStation(id: string, name: string, start: string, end: string, kind: StationMeta['kind'] = 'noaa_daily'): StationMeta {
   return {
@@ -126,7 +126,39 @@ describe('store reducer & scope computation', () => {
   });
 });
 
+describe('monthly and annual files', () => {
+  const load = (...stations: StationMeta[]) => reducer(INITIAL_STATE, {
+    type: 'addStations', stations, sheets: Object.fromEntries(stations.map((s) => [s.id, makeDoc(s.id)])),
+  });
+
+  it('leaves a partial final year out of the default range', () => {
+    const at = (end: string) => computeScope(load(makeStation('m', 'M', '1950-01', end, 'noaa_monthly'))).yearEnd;
+    expect(at('2024-12')).toBe(2024);
+    expect(at('2025-03')).toBe(2024);
+  });
+
+  it('compares one kind of file at a time and lets the user pick', () => {
+    const daily = makeStation('d', 'D', '1980-01-01', '2024-12-31');
+    const m1 = makeStation('m1', 'M1', '1950-01', '2020-12', 'noaa_monthly');
+    const m2 = makeStation('m2', 'M2', '1960-01', '2022-12', 'noaa_monthly');
+    // One daily station cannot be compared, so the two monthly ones are.
+    let scope = computeScope(load(daily, m1, m2));
+    expect([scope.group, scope.members.map((s) => s.id), scope.common]).toEqual(['monthly', ['m1', 'm2'], [1960, 2020]]);
+    const mixed = load(daily, { ...daily, id: 'd2' }, m1, m2);
+    expect(comparableGroups(mixed.stations)).toEqual(['daily', 'monthly']);
+    expect(computeScope(mixed).group).toBe('daily');
+    scope = computeScope(reducer(mixed, { type: 'settings', patch: { compareGroup: 'monthly' } }));
+    expect([scope.group, scope.common]).toEqual(['monthly', [1960, 2020]]);
+  });
+});
+
 describe('saved workspace compatibility', () => {
+  it('adds the monthly settings to sessions saved without them', () => {
+    const { settings } = reducer(INITIAL_STATE, { type: 'restore', stations: [], sheets: {}, settings: { tab: 'trends' } });
+    expect([settings.seriesColumn, settings.monthlySeason, settings.compareGroup]).toEqual([{ monthly: '', annual: '' }, 'Annual', null]);
+  });
+
+
   it('merges every nested option and keeps legacy cold mapped to cold nights', () => {
     const { settings } = reducer(INITIAL_STATE, {
       type: 'restore', stations: [], sheets: {},

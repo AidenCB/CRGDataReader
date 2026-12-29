@@ -121,7 +121,7 @@ export async function adoptParsed(
         doc.baseline = snap;
         doc.current = snap;
       }
-      if (collided(st.id) || id !== st.id || meta.primaryColumn !== st.primaryColumn) creates.push(syncStation(meta, doc));
+      if (collided(st.id) || id !== st.id || meta.primaryColumn !== st.primaryColumn || overrides?.valueUnit) creates.push(syncStation(meta, doc));
       else if (meta.name !== st.name) creates.push(climate.call('api_sync_station', { station_id: id, name: meta.name }, `rename:${id}`).promise);
       stations.push(meta);
       sheets[id] = doc;

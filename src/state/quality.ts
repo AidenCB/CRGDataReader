@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo } from 'react';
 import type { Homogeneity, QualityResult, UnitSystem } from '../types';
-import type { Scope, StationMeta, Tab } from './store';
+import { stationGroup, type Scope, type StationMeta, type Tab } from './store';
 import { scopeKey, useAnalyses, type AnalysisRequest, type AnalysisState } from './useAnalysis';
 
 export const HOMOG_VARIABLES = ['TMIN', 'TMAX', 'PRCP'] as const;
@@ -10,8 +10,14 @@ export function qualityRange(scope: Scope, tab: Tab): [number, number] {
   return tab === 'trends' && scope.isCompare && scope.common ? scope.common : [scope.yearStart, scope.yearEnd];
 }
 
-export function dailyStations(stations: StationMeta[]): StationMeta[] {
-  return stations.filter((s) => s.kind !== 'annual_series');
+/**
+ * Stations this one can be tested against. Plain annual files say nothing about
+ * what they hold, so only those from a NOAA summary (with a station code) qualify.
+ */
+function references(st: StationMeta, all: StationMeta[]): StationMeta[] {
+  const group = stationGroup(st);
+  const usable = (s: StationMeta) => group !== 'annual' || !!s.stationCode;
+  return usable(st) ? all.filter((s) => s.id !== st.id && stationGroup(s) === group && usable(s)) : [];
 }
 
 export function revisions(stations: StationMeta[]): string {
@@ -24,21 +30,23 @@ export function qualityRequest(
   yearStart: number,
   yearEnd: number,
   units: UnitSystem,
+  column: string | null = null,
 ): AnalysisRequest {
-  const annual = st.kind === 'annual_series';
-  const refs = annual ? [] : dailyStations(all).filter((s) => s.id !== st.id);
+  const group = stationGroup(st);
+  const refs = references(st, all);
   const payload = {
     station_id: st.id,
     year_start: yearStart,
     year_end: yearEnd,
     display_units: units,
-    homogeneity_variables: annual ? ['series'] : [...HOMOG_VARIABLES],
+    homogeneity_variables: group === 'annual' ? ['series'] : group === 'monthly' ? [column ?? ''] : [...HOMOG_VARIABLES],
+    ...(column ? { value_column: column } : {}),
     reference_station_ids: refs.map((r) => r.id),
   };
   return {
     fn: 'api_quality',
     payload,
-    scope: scopeKey('api_quality', { st: revisions([st]), refs: revisions(refs), yearStart, yearEnd, units }),
+    scope: scopeKey('api_quality', { st: revisions([st]), refs: revisions(refs), yearStart, yearEnd, units, ...(column ? { column } : {}) }),
   };
 }
 
@@ -53,7 +61,8 @@ export const QualityContext = createContext<QualityAll>({ byStation: {}, shifted
 /**
  * Quality checks for every station. `visible` is the station whose result is
  * on screen ('all' for Compare All, null on other tabs); the rest are
- * computed in the background, after any visible analysis.
+ * computed in the background, after any visible analysis. `columnOf` names the
+ * column to test in a monthly or annual file.
  */
 export function useQualityAll(
   stations: StationMeta[],
@@ -61,9 +70,10 @@ export function useQualityAll(
   yearEnd: number,
   units: UnitSystem,
   visible: string | null,
+  columnOf: (st: StationMeta) => string | null = () => null,
 ): QualityAll {
   const requests = stations.map((s): AnalysisRequest => ({
-    ...qualityRequest(s, stations, yearStart, yearEnd, units),
+    ...qualityRequest(s, stations, yearStart, yearEnd, units, columnOf(s)),
     priority: visible === 'all' || visible === s.id ? 'normal' : 'low',
   }));
   const results = useAnalyses<QualityResult>(requests);

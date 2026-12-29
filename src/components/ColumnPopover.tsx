@@ -62,7 +62,7 @@ export function ColumnPopover({ col, index, count, rows, stationKind, takenNames
     for (const r of rows) {
       const v = r.c[col.key];
       if (v === null || v === undefined || v === '') continue;
-      const res = coerce(type, displayValue(col, v));
+      const res = coerce(type, displayValue(col, v), col.kind);
       if (!res.ok) invalid++;
       else if (res.rounded) rounded++;
     }

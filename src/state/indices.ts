@@ -1,7 +1,7 @@
 import { EXTREMES, INDEX_VARIABLE, isExtreme, MM_PER_INCH, ordinal, precipUnit, tempUnit, tidy } from '../lib/format';
 import type { AnyIndexType, CustomAggregation, IndexType, UnitSystem } from '../types';
-import { isNumericType, type SheetColumn } from './sheet';
-import type { AppState, CustomIndexSettings, Scope, Settings } from './store';
+import { isNumericType, valueColumnName, type SheetColumn } from './sheet';
+import { stationGroup, type AppState, type CustomIndexSettings, type Scope, type Settings, type StationMeta } from './store';
 
 export const AGGREGATIONS: Record<CustomAggregation, string> = {
   mean: 'Mean',
@@ -47,21 +47,52 @@ export function indexLabel(it: IndexType, s: Settings): string {
   return `${it === 'heavy' ? 'Heavy Rain' : '5-Day Storm'} (>${amount} ${precipUnit(s.units)})`;
 }
 
-export function indexVariable(it: AnyIndexType, s: Settings): string {
+/** The key of this index's homogeneity check. `column` is the analyzed column of a monthly file. */
+export function indexVariable(it: AnyIndexType, s: Settings, column: string | null = null): string {
   if (it === 'annual_series') return 'series';
+  if (it === 'monthly') return column ?? '';
   return it === 'custom' ? s.customIndex.column : INDEX_VARIABLE[it];
 }
 
-/** Compare All lists the union. The engine reports missing columns by station. */
-export function indexColumns(state: AppState, scope: Scope): SheetColumn[] {
+function numericColumns(state: AppState, stations: StationMeta[]): SheetColumn[] {
   const cols = new Map<string, SheetColumn>();
-  for (const st of state.stations) {
-    if (st.kind === 'annual_series' || (!scope.isCompare && st.id !== scope.station?.id)) continue;
+  for (const st of stations) {
     for (const col of state.sheets[st.id]?.current.columns ?? []) {
       if (isNumericType(col.type) && col.kind !== 'year' && !cols.has(col.name)) cols.set(col.name, col);
     }
   }
   return [...cols.values()];
+}
+
+/** Columns to choose from in monthly and annual files. Compare All lists the union. */
+export function seriesColumns(state: AppState, scope: Scope): SheetColumn[] {
+  return numericColumns(state, scope.isCompare ? scope.members : scope.station ? [scope.station] : []);
+}
+
+/**
+ * The column analyzed for a monthly or annual station; null for daily files.
+ * Compared stations share one column: the chosen one, else a default they all have.
+ */
+export function seriesColumn(state: AppState, scope: Scope, st: StationMeta): string | null {
+  const group = stationGroup(st);
+  if (group === 'daily') return null;
+  const compared = scope.isCompare && scope.group === group ? scope.members : [st];
+  const has = (one: StationMeta, name: string | null) => numericColumns(state, [one]).some((c) => c.name === name);
+  const defaultOf = (one: StationMeta) => {
+    const doc = state.sheets[one.id];
+    const name = doc ? valueColumnName(doc, one.primaryColumn) : one.primaryColumn;
+    return has(one, name) ? name : numericColumns(state, [one])[0]?.name ?? null;
+  };
+  const chosen = state.settings.seriesColumn[group];
+  if (compared.some((one) => has(one, chosen))) return chosen;
+  const candidates = [...compared.map(defaultOf), ...numericColumns(state, compared).map((c) => c.name)];
+  return candidates.find((name) => name !== null && compared.every((one) => has(one, name))) ?? defaultOf(st);
+}
+
+/** Daily columns. Compare All lists the union; the engine reports missing columns by station. */
+export function indexColumns(state: AppState, scope: Scope): SheetColumn[] {
+  return numericColumns(state, state.stations.filter((st) =>
+    stationGroup(st) === 'daily' && (scope.isCompare || st.id === scope.station?.id)));
 }
 
 export function hasVariable(columns: SheetColumn[], it: IndexType): boolean {
@@ -81,9 +112,12 @@ export function customIssue(columns: SheetColumn[], custom: CustomIndexSettings)
 }
 
 /** Send the same active definition to Trends, Cycles and Compare All, including their cache keys. */
-export function indexOptions(it: AnyIndexType, s: Settings) {
+export function indexOptions(it: AnyIndexType, s: Settings, analyzed: string | null = null) {
+  const value_column = analyzed ?? undefined;
+  if (it === 'monthly') return { value_column, season: s.monthlySeason };
+  if (it === 'annual_series') return { threshold: null, value_column };
   if (it !== 'custom') {
-    return { threshold: it === 'prcp' || it === 'annual_series' ? null : s.thresholds[it] };
+    return { threshold: it === 'prcp' ? null : s.thresholds[it] };
   }
   const { column, season, aggregation, mode, fixed, base, percentile } = s.customIndex;
   let threshold;

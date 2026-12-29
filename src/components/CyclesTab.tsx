@@ -1,15 +1,15 @@
 import { useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
-import { axis, axisTitle, baseLayout, C, SERIES_COLORS } from '../lib/chartTheme';
+import { axis, axisTitle, baseLayout, C, CHART_HEIGHT, SERIES_COLORS, yHeader } from '../lib/chartTheme';
 import { downloadText, yearValueText } from '../lib/download';
 import { INDEX_ORDER, safeFileName } from '../lib/format';
-import { dailyStations, revisions } from '../state/quality';
-import { useScope, useStore, type StationMeta } from '../state/store';
+import { revisions } from '../state/quality';
+import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis, type AnalysisRequest } from '../state/useAnalysis';
 import type { AnyIndexType, CycleSeries, CyclesResult, IndexType, MesaResult, WaveletResult } from '../types';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
-import { CustomIndexBuilder } from './IndexControls';
-import { customIssue, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable } from '../state/indices';
+import { CompareGroupSelect, CustomIndexBuilder, SeriesControls } from './IndexControls';
+import { customIssue, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable, seriesColumn } from '../state/indices';
 
 const MIN_P = 2;
 const MAX_P = 32;
@@ -82,7 +82,7 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
       legendgroup: name,
       x: m.periods,
       y: m.power,
-      line: { color, width: 2 },
+      line: { color, width: 2.2 },
       hovertemplate: `%{x:.1f} yr: %{y:.3g}<extra>${name}</extra>`,
     },
     {
@@ -93,7 +93,7 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
       showlegend: false,
       x: m.periods,
       y: m.signif95,
-      line: { color: faintSig ? color : C.red, width: 1.2, dash: 'dash' },
+      line: { color: faintSig ? color : C.red, width: 1.6, dash: 'dash' },
       opacity: faintSig ? 0.55 : 1,
       hovertemplate: `%{x:.1f} yr: %{y:.3g}<extra>95% AR(1)</extra>`,
     },
@@ -108,7 +108,7 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
       y: pk.map((p) => p.power),
       text: pk.map((p) => (p.significant ? fmtPeriod(p.period) : '')),
       textposition: 'top center',
-      textfont: { size: 11, color: C.ink },
+      textfont: { size: 12.5, weight: 600, color: C.ink },
       marker: {
         symbol: 'square',
         size: 8,
@@ -122,14 +122,19 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
   return traces;
 }
 
-function mesaLayout(showLegend: boolean) {
+function mesaLayout(spectra: MesaResult[], showLegend: boolean) {
+  const inRange = (m: MesaResult, ys: number[]) => ys.filter((_, i) => m.periods[i] >= MIN_P && m.periods[i] <= MAX_P);
+  const maxY = Math.max(1e-12, ...spectra.flatMap((m) => [...inRange(m, m.power), ...inRange(m, m.signif95)]));
+  const header = yHeader('Spectral power');
   return baseLayout({
     hovermode: 'closest',
     showlegend: showLegend,
-    legend: { orientation: 'h', y: 1.14, x: 0, font: { size: 12 } },
-    margin: { l: 62, r: 16, t: showLegend ? 34 : 18, b: 40 },
+    legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 } },
+    margin: { l: 64, r: 16, t: header.topMargin, b: 48 },
+    annotations: [header.annotation],
     xaxis: periodAxis({ title: axisTitle('Period (years)') }),
-    yaxis: axis({ title: axisTitle('Spectral power'), rangemode: 'tozero' }),
+    // Headroom keeps the peak labels below the heading.
+    yaxis: axis({ range: [0, maxY * 1.16] }),
   });
 }
 
@@ -185,7 +190,7 @@ function MesaSettings() {
 }
 
 function cyclesRequest(st: StationMeta, it: AnyIndexType, extra: { wavelet: boolean }, ctx: ReturnType<typeof useCtx>): AnalysisRequest {
-  const { s, scope } = ctx;
+  const { s, scope, columnOf } = ctx;
   const mesa = s.cycles.arOrder !== null ? { ar_order: s.cycles.arOrder } : { criterion: s.cycles.criterion };
   const [first, last] = scope.isCompare && scope.common ? scope.common : [scope.yearStart, scope.yearEnd];
   const payload = {
@@ -193,7 +198,7 @@ function cyclesRequest(st: StationMeta, it: AnyIndexType, extra: { wavelet: bool
     index_type: it,
     year_start: first,
     year_end: last,
-    ...indexOptions(it, s),
+    ...indexOptions(it, s, columnOf(st)),
     display_units: s.units,
     series: s.cycles.series,
     mesa,
@@ -209,7 +214,7 @@ function cyclesRequest(st: StationMeta, it: AnyIndexType, extra: { wavelet: bool
 function useCtx() {
   const { state } = useStore();
   const scope = useScope();
-  return { s: state.settings, scope };
+  return { s: state.settings, scope, columnOf: (st: StationMeta) => seriesColumn(state, scope, st) };
 }
 
 function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; exportSeries: (() => void) | null } {
@@ -220,7 +225,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   const r = res.stale ? null : res.data;
   const series = ctx.s.cycles.series;
 
-  const mesaChart = useMemo(() => (r?.mesa ? { data: mesaTraces(r.mesa, C.maroon, 'MESA power', true), layout: mesaLayout(false) } : null), [r]);
+  const mesaChart = useMemo(() => (r?.mesa ? { data: mesaTraces(r.mesa, C.maroon, 'MESA power', true), layout: mesaLayout([r.mesa], false) } : null), [r]);
 
   const cwtChart = useMemo(() => {
     const w = r?.wavelet;
@@ -236,7 +241,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         z: w.power,
         colorscale: 'Viridis',
         zsmooth: 'best',
-        colorbar: { title: { text: 'Power', side: 'right', font: { size: 11 } }, thickness: 10, len: 1, x: 0.735, xpad: 4, tickfont: { size: 10, color: C.muted }, outlinewidth: 0 },
+        colorbar: { title: { text: 'Power', side: 'top', font: { size: 12.5, weight: 600, color: C.ink } }, thickness: 12, len: 1, x: 0.735, xpad: 4, tickfont: { size: 12, color: C.tick }, outlinewidth: 0 },
         hovertemplate: '%{x} · %{y:.1f} yr<br>power %{z:.2f}<extra></extra>',
       },
       {
@@ -245,7 +250,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         y: ys,
         z: w.sig95,
         contours: { start: 1, end: 1, size: 1, coloring: 'none' },
-        line: { color: '#FFFFFF', width: 1.6, dash: 'dash' },
+        line: { color: '#FFFFFF', width: 1.8, dash: 'dash' },
         showscale: false,
         hoverinfo: 'skip',
         name: '95% significance',
@@ -277,7 +282,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         y: ys,
         xaxis: 'x2',
         yaxis: 'y',
-        line: { color: C.maroon, width: 2 },
+        line: { color: C.maroon, width: 2.2 },
         hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>Global power</extra>',
       },
       {
@@ -288,23 +293,26 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         y: ys,
         xaxis: 'x2',
         yaxis: 'y',
-        line: { color: C.red, width: 1.2, dash: 'dash' },
+        line: { color: C.red, width: 1.6, dash: 'dash' },
         hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>95% threshold</extra>',
       },
     ];
+    const header = yHeader('Period (years)');
     const layout = baseLayout({
       hovermode: 'closest',
-      margin: { l: 62, r: 14, t: 10, b: 40 },
+      margin: { l: 64, r: 16, t: header.topMargin, b: 48 },
+      annotations: [header.annotation],
       xaxis: axis({ domain: [0, 0.7], range: [w.years[0] - 0.5, w.years[w.years.length - 1] + 0.5], showgrid: false, title: axisTitle('Year') }),
       xaxis2: axis({ domain: [0.82, 1], anchor: 'y', title: axisTitle('Global power'), rangemode: 'tozero', nticks: 4 }),
-      yaxis: periodAxis({ title: axisTitle('Period (years)'), showgrid: false }),
+      yaxis: periodAxis({ showgrid: false }),
     });
     return { data, layout };
   }, [r]);
 
   const where = `at ${st.name}`;
   const { column, aggregation, season } = ctx.s.customIndex;
-  const name = it === 'custom' ? `${column}_${aggregation}_${season}` : it;
+  const analyzed = ctx.columnOf(st);
+  const name = it === 'custom' ? `${column}_${aggregation}_${season}` : it === 'monthly' ? `${analyzed}_${ctx.s.monthlySeason}` : it;
   const fileBase = safeFileName(`${st.name}_${name}_${series}_${ctx.scope.yearStart}-${ctx.scope.yearEnd}`);
   const interp = r?.mesa?.interpolated_years ?? [];
 
@@ -324,7 +332,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
     );
   } else if (!r) {
     body = (
-      <div className="chart-placeholder" style={{ height: 280 }}>
+      <div className="chart-placeholder" style={{ height: CHART_HEIGHT.mesa }}>
         Computing spectrum and wavelet…
       </div>
     );
@@ -343,7 +351,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         {r.mesa && mesaChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
             <div className="chart-slot">
-              <PlotlyChart ref={mesaRef} data={mesaChart.data} layout={mesaChart.layout} height={280} ariaLabel={`MESA power spectrum ${where}`} />
+              <PlotlyChart ref={mesaRef} data={mesaChart.data} layout={mesaChart.layout} height={CHART_HEIGHT.mesa} ariaLabel={`MESA power spectrum ${where}`} />
             </div>
             <div className="inline-legend">
               Dashed line = 95% AR(1) red-noise significance · Filled squares = peaks above it · Log period axis (2–32 yr) · AR order {r.mesa.ar_order} (
@@ -367,7 +375,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         {r.wavelet && cwtChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
             <div className="chart-slot" style={{ marginBottom: 4 }}>
-              <PlotlyChart ref={cwtRef} data={cwtChart.data} layout={cwtChart.layout} height={340} ariaLabel={`Morlet wavelet power ${where}`} />
+              <PlotlyChart ref={cwtRef} data={cwtChart.data} layout={cwtChart.layout} height={CHART_HEIGHT.wavelet} ariaLabel={`Morlet wavelet power ${where}`} />
             </div>
             <div className="inline-legend">
               Viridis power scale · White dashed contour = 95% red-noise significance · Darkened edges = cone of influence · Red dashed line in Global power =
@@ -404,20 +412,19 @@ function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexT
   );
 }
 
-function CompareCycles({ it }: { it: IndexType }) {
+function CompareCycles({ it }: { it: AnyIndexType }) {
   const ctx = useCtx();
-  const { state } = useStore();
   const ref = useRef<PlotHandle>(null);
-  const daily = dailyStations(state.stations);
-  const requests = daily.map((st) => cyclesRequest(st, it, { wavelet: false }, ctx));
+  const members = ctx.scope.members;
+  const requests = members.map((st) => cyclesRequest(st, it, { wavelet: false }, ctx));
   const results = useAnalyses<CyclesResult>(requests);
-  const ready = results.map((r, i) => ({ st: daily[i], r: r.stale ? null : r.data, error: r.error })).filter((x) => x.r?.mesa);
-  const failed = results.map((r, i) => ({ st: daily[i], msg: r.error ?? (r.stale ? undefined : r.data?.errors.mesa) })).filter((x) => x.msg);
+  const ready = results.map((r, i) => ({ st: members[i], r: r.stale ? null : r.data, error: r.error })).filter((x) => x.r?.mesa);
+  const failed = results.map((r, i) => ({ st: members[i], msg: r.error ?? (r.stale ? undefined : r.data?.errors.mesa) })).filter((x) => x.msg);
 
   const chart = useMemo(() => {
     if (!ready.length) return null;
     const data = ready.flatMap((x, i) => mesaTraces(x.r!.mesa!, SERIES_COLORS[i % SERIES_COLORS.length], x.st.name, false, true));
-    return { data, layout: mesaLayout(true) };
+    return { data, layout: mesaLayout(ready.map((x) => x.r!.mesa!), true) };
   }, [ready.map((x) => `${x.st.id}:${x.st.name}`).join(), results.map((r, i) => (r.data ? requests[i].scope : '-')).join('|')]);
 
   const sig = ready
@@ -440,11 +447,11 @@ function CompareCycles({ it }: { it: IndexType }) {
       </div>
       {chart ? (
         <div className="chart-slot">
-          <PlotlyChart ref={ref} data={chart.data} layout={chart.layout} height={320} ariaLabel="MESA power spectra for all stations" />
+          <PlotlyChart ref={ref} data={chart.data} layout={chart.layout} height={CHART_HEIGHT.mesaOverlay} ariaLabel="MESA power spectra for all stations" />
         </div>
       ) : (
-        <div className="chart-placeholder" style={{ height: 300 }}>
-          {failed.length === daily.length && daily.length ? 'No spectra could be computed.' : 'Computing spectra…'}
+        <div className="chart-placeholder" style={{ height: CHART_HEIGHT.mesaOverlay }}>
+          {failed.length === members.length && members.length ? 'No spectra could be computed.' : 'Computing spectra…'}
         </div>
       )}
       <div className="inline-legend">Dashed lines = each station's 95% AR(1) red-noise significance · Log period axis (2–32 yr)</div>
@@ -460,20 +467,26 @@ export function CyclesTab() {
   const scope = useScope();
   const s = state.settings;
   const st = scope.station;
-  const annual = !scope.isCompare && st?.kind === 'annual_series';
+  const group = scope.isCompare ? scope.group : st ? stationGroup(st) : 'daily';
+  const analyzed = scope.isCompare ? scope.members[0] : st;
+  const column = analyzed ? seriesColumn(state, scope, analyzed) : null;
   const columns = indexColumns(state, scope);
   const available = (x: IndexType) => hasVariable(columns, x);
-  const it: AnyIndexType = annual ? 'annual_series' : s.cycles.index;
+  const it: AnyIndexType = group === 'annual' ? 'annual_series' : group === 'monthly' ? 'monthly' : s.cycles.index;
   const setCycles = (patch: Partial<typeof s.cycles>) => dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, ...patch } } });
 
   const controls = (exportSeries: (() => void) | null) => (
     <>
+      {scope.isCompare && <CompareGroupSelect />}
       <div className="cyc-controls">
         <div className="cyc-selects">
-          {annual ? (
-            <span className="muted" style={{ fontWeight: 600 }}>
-              Annual series
-            </span>
+          {group !== 'daily' ? (
+            <>
+              <span className="muted" style={{ fontWeight: 600 }}>
+                {group === 'annual' ? 'Annual series' : 'Monthly file'}
+              </span>
+              <SeriesControls group={group} column={column} />
+            </>
           ) : (
             <label>
               Index
@@ -515,13 +528,13 @@ export function CyclesTab() {
   );
 
   const issue = it === 'custom' ? customIssue(columns, s.customIndex)
-    : it !== 'annual_series' && !available(it) ? `This index needs ${indexVariable(it, s)}. Choose another index.` : null;
+    : it !== 'annual_series' && it !== 'monthly' && !available(it) ? `This index needs ${indexVariable(it, s)}. Choose another index.` : null;
   if (issue) return <>{controls(null)}<p className="info-note">{issue}</p></>;
   if (scope.isCompare) {
     return (
       <>
         {controls(null)}
-        {scope.common ? <CompareCycles it={s.cycles.index} /> : <p className="info-note">No complete years in common.</p>}
+        {scope.common ? <CompareCycles it={it} /> : <p className="info-note">No complete years in common.</p>}
       </>
     );
   }

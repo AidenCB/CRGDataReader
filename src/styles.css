@@ -415,6 +415,7 @@ details.plain-details[open] > summary::before { content: "▾"; }
 .unit-toggle button[aria-pressed="true"] { background: var(--maroon); color: #fff; }
 
 .ws-canvas { background: var(--panel); padding: 18px 20px 28px; flex: 1; min-width: 0; }
+.ws-analysis { width: 100%; max-width: 1400px; margin: 0 auto; }
 .section-rule { border: none; border-top: 1px solid var(--rule); margin: 20px 0; }
 .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
 .sec-title { font-size: 14px; font-weight: 700; color: var(--ink); margin: 0; }
@@ -506,6 +507,8 @@ table.coverage-table :is(td, th):last-child { width: 43%; padding-left: 24px; }
   font-weight: 700;
   text-align: center;
 }
+.series-controls { display: inline-flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
+.compare-group { margin-bottom: 10px; font-size: 12px; }
 .thresh-label { color: var(--muted); font-weight: 600; }
 .percentile-input { display: inline-flex; align-items: baseline; gap: 2px; }
 .custom-builder { background: var(--paper); border-left: 3px solid var(--maroon); padding: 10px 12px; margin-bottom: 12px; }

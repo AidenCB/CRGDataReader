@@ -349,7 +349,8 @@ export function ImportScreen() {
         >
           <div>
             <div className="uploader-title">Open station files</div>
-            <div className="uploader-sub">Drag and drop or browse — NOAA daily CSV, Excel, or TXT</div>
+            <div className="uploader-sub">Drag and drop or browse. Accepts NOAA climate CSVs (GHCN-Daily, GHCN-Monthly / GSOM, GSOY, Local Climatological Data, and homogenized GHCNm v4), Excel
+              workbooks, annual series, and generic tables.</div>
           </div>
           <button type="button" className="btn-maroon" onClick={() => fileInput.current?.click()} disabled={!!working}>
             Browse files
@@ -462,7 +463,7 @@ export function ImportScreen() {
           <div className="field">
             <label htmlFor="imp-fmt">Format</label>
             <select id="imp-fmt" value={format} onChange={(e) => setFormat(e.target.value as FormatChoice)}>
-              <option value="auto">NOAA daily CSV</option>
+              <option value="auto">NOAA CSV (detect automatically)</option>
               <option value="annual_series">Annual series (.txt)</option>
               <option value="generic">Generic table</option>
             </select>

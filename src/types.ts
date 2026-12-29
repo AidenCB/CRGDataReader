@@ -4,7 +4,8 @@ export type Num = number | null;
 export type ExtremeType = 'hot' | 'warm_nights' | 'cold_days' | 'cold';
 export type BuiltInIndex = ExtremeType | 'prcp' | 'heavy' | 'storm5';
 export type IndexType = BuiltInIndex | 'custom';
-export type AnyIndexType = IndexType | 'annual_series';
+/** Monthly and annual files hold no daily values, so each is analyzed by column instead of by daily index. */
+export type AnyIndexType = IndexType | 'monthly' | 'annual_series';
 export type Season = 'Annual' | 'DJF' | 'MAM' | 'JJA' | 'SON';
 export type CustomAggregation =
   | 'mean' | 'sum'
@@ -13,7 +14,9 @@ export type CustomAggregation =
   | 'heating_degree_days' | 'cooling_degree_days';
 export type UnitSystem = 'imperial' | 'metric';
 export type HomogVariable = 'TMIN' | 'TMAX' | 'PRCP';
-export type StationKind = 'noaa_daily' | 'generic' | 'annual_series';
+export type StationKind = 'noaa_daily' | 'generic' | 'noaa_monthly' | 'annual_series';
+/** Stations are only compared with others of the same time step. */
+export type StationGroup = 'daily' | 'monthly' | 'annual';
 export type CycleSeries = 'residuals' | 'gaussian' | 'values';
 export type Significance = '**' | '*' | '†' | 'ns';
 
@@ -90,6 +93,8 @@ export interface CoverageVariable {
 }
 
 export interface Coverage {
+  /** What `observed_days`, `record_days` and `yearly` count. Absent in results that count days. */
+  period?: 'days' | 'months';
   year_start: number;
   year_end: number;
   years: number[];

@@ -14,7 +14,7 @@ export interface SheetColumn {
   key: string; // stable internal key
   name: string; // header name (what the engine sees)
   type: ColType;
-  kind: string; // engine column kind at import (temperature, precipitation, year, ...)
+  kind: string; // engine column kind at import (temperature, year, ...); 'month' for YYYY-MM dates
   unit: string | null; // source units (never converted)
   decimals: number; // fewest decimals shown
   formula?: Formula;
@@ -77,13 +77,20 @@ export function parseDateText(raw: string): string | null {
   return null;
 }
 
+/** Parse YYYY-MM, YYYYMM or any date `parseDateText` accepts into YYYY-MM (null if invalid). */
+export function parseMonthText(raw: string): string | null {
+  const m = /^(\d{4})(?:[-/](\d{1,2})|(\d{2}))$/.exec(raw.trim());
+  return (m ? validYmd(+m[1], +(m[2] ?? m[3]), 1) : parseDateText(raw))?.slice(0, 7) ?? null;
+}
+
 export interface Coerced {
   value: CellValue;
   ok: boolean; // false: non-empty input that does not fit the type
   rounded?: boolean;
 }
 
-export function coerce(type: ColType, raw: CellValue): Coerced {
+/** `kind` is the column's kind: dates in a monthly file are months. */
+export function coerce(type: ColType, raw: CellValue, kind?: string): Coerced {
   if (raw === null || raw === undefined) return { value: null, ok: true };
   const s = typeof raw === 'number' ? String(raw) : raw.trim();
   if (s === '') return { value: null, ok: true };
@@ -91,7 +98,7 @@ export function coerce(type: ColType, raw: CellValue): Coerced {
     case 'text':
       return { value: s, ok: true };
     case 'date': {
-      const iso = parseDateText(s);
+      const iso = kind === 'month' ? parseMonthText(s) : parseDateText(s);
       return iso ? { value: iso, ok: true } : { value: null, ok: false };
     }
     case 'decimal': {
@@ -129,7 +136,7 @@ export function isNumericType(t: ColType): boolean {
 }
 
 const TEXT_COLLATOR = new Intl.Collator('en', { numeric: true });
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE = /^\d{4}-\d{2}(-\d{2})?$/;
 
 /** Typed comparison for sorting; empty values always sort last. */
 export function compareCells(type: ColType, a: CellValue, b: CellValue): number {
@@ -177,7 +184,7 @@ export function sheetFromStation(st: PyStation): SheetDoc {
       key: `c${i}`,
       name: c.name,
       type,
-      kind: c.kind,
+      kind: type === 'date' && st.kind === 'noaa_monthly' ? 'month' : c.kind,
       unit: c.unit ?? null,
       decimals: type === 'decimal' ? decimalsFor(c.name, st.rows) : 0,
     };
@@ -255,8 +262,10 @@ export function isSheetEdited(doc: SheetDoc | undefined): boolean {
 /** Climate analyses that depend on a column (for delete/rename warnings). */
 export function dependentAnalyses(col: SheetColumn, kind: string): string[] {
   const n = col.name.toUpperCase();
+  if (kind === 'noaa_monthly') return col.type === 'date' || n === 'DATE' ? ['every analysis of this monthly file'] : [];
   if (col.type === 'date' || n === 'DATE') return ['every daily analysis (coverage, all climate indices, cycles)'];
   if (kind === 'annual_series' && (n === 'YEAR' || col.kind === 'year')) return ['every analysis of this annual series'];
+  if (kind === 'annual_series') return [];
   if (n === 'TMAX') return ['Hot Days', 'Cold Days', 'TMAX homogeneity'];
   if (n === 'TMIN') return ['Warm Nights', 'Cold Nights', 'TMIN homogeneity'];
   if (n === 'PRCP') return ['Annual Precip', 'Heavy Rain', '5-Day Storm', 'PRCP homogeneity'];

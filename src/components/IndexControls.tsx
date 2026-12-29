@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { EXTREME_ORDER, EXTREMES, isExtreme, ordinalSuffix, precipUnit, tidy } from '../lib/format';
-import { AGGREGATIONS, displayUnit, hasVariable, indexColumns, isDegreeDays, thresholdDisplay } from '../state/indices';
-import { useScope, useStore, type CustomIndexSettings, type Settings } from '../state/store';
-import type { BuiltInIndex, CustomAggregation, ExtremeType, Season } from '../types';
+import { AGGREGATIONS, displayUnit, hasVariable, indexColumns, isDegreeDays, seriesColumns, thresholdDisplay } from '../state/indices';
+import { comparableGroups, useScope, useStore, type CustomIndexSettings, type Settings } from '../state/store';
+import type { BuiltInIndex, CustomAggregation, ExtremeType, Season, StationGroup } from '../types';
 
 function NumberCommit({ value, onCommit, min, max, label }: {
   value: number; onCommit: (v: number) => void; min?: number; max?: number; label: string;
@@ -102,6 +102,51 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
 const SEASONS: Record<Season, string> = {
   Annual: 'Annual', DJF: 'DJF (Dec–Feb)', MAM: 'MAM (Mar–May)', JJA: 'JJA (Jun–Aug)', SON: 'SON (Sep–Nov)',
 };
+
+/** Which column of a monthly or annual file to analyze, and the season of a monthly one. */
+export function SeriesControls({ group, column, season = true }: { group: 'monthly' | 'annual'; column: string | null; season?: boolean }) {
+  const { state, dispatch } = useStore();
+  const columns = seriesColumns(state, useScope());
+  const s = state.settings;
+  return (
+    <span className="series-controls">
+      {columns.length > 1 && (
+        <label className="thresh-inline">
+          <span className="thresh-label">Column</span>
+          <select value={column ?? ''} onChange={(e) => dispatch({ type: 'settings', patch: { seriesColumn: { ...s.seriesColumn, [group]: e.target.value } } })}>
+            {columns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+          </select>
+        </label>
+      )}
+      {group === 'monthly' && season && (
+        <label className="thresh-inline">
+          <span className="thresh-label">Season</span>
+          <select value={s.monthlySeason} onChange={(e) => dispatch({ type: 'settings', patch: { monthlySeason: e.target.value as Season } })}>
+            {Object.entries(SEASONS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+      )}
+    </span>
+  );
+}
+
+const GROUP_LABEL: Record<StationGroup, string> = { daily: 'Daily files', monthly: 'Monthly files', annual: 'Annual files' };
+
+/** Compare All works within one kind of file; this picks which, when there is a choice. */
+export function CompareGroupSelect() {
+  const { state, dispatch } = useStore();
+  const { group } = useScope();
+  const groups = comparableGroups(state.stations);
+  if (groups.length < 2) return null;
+  return (
+    <label className="thresh-inline compare-group">
+      <span className="thresh-label">Compare</span>
+      <select value={group} onChange={(e) => dispatch({ type: 'settings', patch: { compareGroup: e.target.value as StationGroup } })}>
+        {groups.map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}
+      </select>
+    </label>
+  );
+}
 
 export function CustomIndexBuilder() {
   const { state, dispatch } = useStore();

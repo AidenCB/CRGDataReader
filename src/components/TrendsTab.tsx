@@ -1,21 +1,21 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
-import { axis, axisTitle, baseLayout, C } from '../lib/chartTheme';
+import { axis, axisTitle, baseLayout, C, CHART_HEIGHT, yHeader } from '../lib/chartTheme';
 import { toCsv } from '../lib/csv';
 import { downloadText } from '../lib/download';
 import {
   autoDigits, EXTREMES, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
   MINUS, ordinal, safeFileName, SIG_TEXT, yearRanges,
 } from '../lib/format';
-import { customIssue, hasVariable, indexColumns, indexOptions, indexVariable } from '../state/indices';
-import { dailyStations, revisions, shiftFor, useQuality, type QualityAll } from '../state/quality';
+import { customIssue, hasVariable, indexColumns, indexOptions, indexVariable, seriesColumn } from '../state/indices';
+import { revisions, shiftFor, useQuality, type QualityAll } from '../state/quality';
 import { isSheetEdited } from '../state/sheet';
-import { useScope, useStore, type StationMeta } from '../state/store';
+import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis } from '../state/useAnalysis';
 import type {
   AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Num, Significance, SplitTrendsResult, TrendSegment,
 } from '../types';
-import { CustomIndexBuilder, ThresholdControl } from './IndexControls';
+import { CompareGroupSelect, CustomIndexBuilder, SeriesControls, ThresholdControl } from './IndexControls';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
 
 const SUBJECT: Record<IndexType, string> = {
@@ -29,14 +29,19 @@ const SUBJECT: Record<IndexType, string> = {
   custom: 'Custom index',
 };
 
+function subject(it: AnyIndexType, column: string | null): string {
+  return it === 'monthly' || it === 'annual_series' ? column ?? 'Series' : SUBJECT[it];
+}
+
 function perDecadeUnit(unit: string | null): string {
   if (!unit) return 'per decade';
   return `${unit} per decade`;
 }
 
-function yAxisTitle(it: AnyIndexType, unit: string | null, valueUnit: string | null, variable: string): string {
+function yAxisTitle(it: AnyIndexType, unit: string | null, valueUnit: string | null, variable: string, label: string): string {
   if (it === 'custom') return unit === 'days' ? 'Days' : variable + (unit ? ` (${unit})` : '');
-  if (it === 'annual_series') return valueUnit ?? 'Value';
+  if (it === 'monthly') return label + (unit ? ` (${unit})` : '');
+  if (it === 'annual_series') return valueUnit ?? (unit ? `${variable} (${unit})` : 'Value');
   if (unit === 'days') return 'Days per year';
   if (unit === 'events') return 'Events per year';
   return `Precipitation (${unit})`;
@@ -146,7 +151,7 @@ function BreakComparison({ r, scope, breakYear, unit }: { r: IndexTrendsResult; 
         <SegmentTrend name={`From ${breakYear}`} segment={res.data.after} unit={unit} adjust={adjust} />
       </ul>
       <p className="sec-note">
-        Values are as recorded, not adjusted. Shorter periods make a real trend harder to detect.
+        Values are used as they are in the file; DataReader does not adjust them. Shorter periods make a real trend harder to detect.
         {cutoff?.mode === 'percentile' &&
           ` Both sides use the ${year_start}–${year_end} percentile cutoff; analyzing one side only recalculates it for those years.`}
       </p>
@@ -161,13 +166,14 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const s = state.settings;
   const chartRef = useRef<PlotHandle>(null);
   const residRef = useRef<PlotHandle>(null);
+  const column = seriesColumn(state, scope, st);
 
   const payload = {
     station_id: st.id,
     index_type: it,
     year_start: scope.yearStart,
     year_end: scope.yearEnd,
-    ...indexOptions(it, s),
+    ...indexOptions(it, s, column),
     display_units: s.units,
   };
   const req = {
@@ -190,8 +196,8 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         name: 'Annual',
         x: trends.years,
         y: trends.values,
-        line: { color: C.maroon, width: 1.4 },
-        marker: { color: C.maroon, size: 5, symbol: 'square' },
+        line: { color: C.maroon, width: 1.8 },
+        marker: { color: C.maroon, size: 6, symbol: 'square' },
         connectgaps: false,
         hovertemplate: '%{y:.4~g}<extra>Annual</extra>',
       });
@@ -203,7 +209,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         name: 'Linear trend',
         x: trends.years,
         y: trends.trend_line,
-        line: { color: C.red, width: 2, dash: 'dash' },
+        line: { color: C.red, width: 2.4, dash: 'dash' },
         hovertemplate: '%{y:.4~g}<extra>Linear trend</extra>',
       });
     }
@@ -214,15 +220,18 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         name: '9-yr Gaussian',
         x: trends.years,
         y: trends.gaussian_smooth,
-        line: { color: C.blue, width: 2.2 },
+        line: { color: C.blue, width: 2.6 },
         connectgaps: false,
         hovertemplate: '%{y:.4~g}<extra>9-yr Gaussian</extra>',
       });
     }
+    const header = yHeader(yAxisTitle(it, index.unit, valueUnit, index.variable, index.label));
+    // Both charts keep the same side margins, so their year axes line up.
     const layout = baseLayout({
-      margin: { l: 60, r: 14, t: 8, b: 34 },
+      margin: { l: 64, r: 16, t: header.topMargin, b: 34 },
+      annotations: [header.annotation],
       xaxis: axis({ range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ title: axisTitle(yAxisTitle(it, index.unit, valueUnit, index.variable)), rangemode: index.unit && it !== 'annual_series' && it !== 'custom' ? 'tozero' : 'normal' }),
+      yaxis: axis({ rangemode: index.unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
     });
     const resid = trends.residuals;
     const maxAbs = Math.max(1e-9, ...resid.map((v) => (v === null ? 0 : Math.abs(v))));
@@ -236,17 +245,22 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         hovertemplate: '%{y:+.3~g}<extra>Residual</extra>',
       },
     ];
+    const residHeader = yHeader('Residual');
     const residLayout = baseLayout({
-      margin: { l: 60, r: 14, t: 6, b: 30 },
+      margin: { l: 64, r: 16, t: residHeader.topMargin, b: 34 },
+      annotations: [residHeader.annotation],
       bargap: 0.15,
       xaxis: axis({ range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ title: axisTitle('Residual'), range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
+      yaxis: axis({ range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
     });
     return { traces, layout, residData, residLayout };
   }, [r, s.layers, scope.yearStart, scope.yearEnd, it, valueUnit]);
 
-  const label = it === 'annual_series' ? `Annual ${r?.index.label ?? 'series'}` : it === 'custom' ? r?.index.label ?? SUBJECT[it] : SUBJECT[it];
-  const variable = indexVariable(it, s);
+  const label = it === 'annual_series' ? `Annual ${r?.index.label ?? 'series'}`
+    : it === 'custom' || it === 'monthly' ? r?.index.label ?? subject(it, column) : SUBJECT[it];
+  const variable = indexVariable(it, s, column);
+  // A unit typed at import describes values whose own unit is unknown.
+  const unit = valueUnit ?? r?.index.unit ?? null;
   const shift = shiftFor(quality, st.id, variable);
   const edited = isSheetEdited(state.sheets[st.id]);
 
@@ -258,7 +272,6 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     const sig = activeSig(stats, s.adjustAutocorr);
     const lin = stats.linear;
     const mk = stats.mann_kendall;
-    const unit = it === 'annual_series' ? valueUnit : r.index.unit;
     const validYears = r.trends.years.filter((_, i) => r.trends.values[i] !== null);
     if (!lin || !mk || validYears.length < 4) {
       lead = <p className="stat-lead">{stats.note ?? 'Not enough valid years in this range for trend statistics.'}</p>;
@@ -293,12 +306,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     }
     const excluded = r.index.excluded_years.map((e) => e.year);
     if (excluded.length) {
-      const why = it === 'annual_series' ? 'Missing values' : 'Excluded years with fewer than 80% valid days';
+      const why = it === 'annual_series' ? 'Missing values' : `Excluded years with fewer than 80% valid ${it === 'monthly' ? 'months' : 'days'}`;
       notes.push(`${why} include ${yearRanges(excluded)}.`);
     }
     if (r.index.cutoff && isExtreme(it)) {
       notes.push(`${variable} ${EXTREMES[it].comparison} ${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit} is the ${ordinal(s.thresholds[it])} percentile of daily values from valid years in ${r.index.year_start}–${r.index.year_end}.`);
     }
+    if (it === 'monthly') notes.push(...r.index.notes);
     if (it === 'custom') {
       if (r.index.cutoff?.mode === 'percentile') {
         notes.push(`The cutoff is ${fmtNum(r.index.cutoff_value, 3)} ${r.index.cutoff_unit ?? ''}.`);
@@ -311,12 +325,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const cutoffText = r && isExtreme(it) && r.index.cutoff_value !== null ? `${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}` : null;
   const sigma = r?.trends.stats.gaussian?.sigma ?? 1.5;
   const window = r?.trends.stats.gaussian?.window ?? 9;
-  const fileBase = safeFileName(`${st.name}_${it === 'custom' ? label : it}_${scope.yearStart}-${scope.yearEnd}`);
+  const fileBase = safeFileName(`${st.name}_${it === 'custom' || it === 'monthly' ? label : it === 'annual_series' && unit ? column : it}_${scope.yearStart}-${scope.yearEnd}`);
+
+  const height = s.layers.resid ? CHART_HEIGHT.trendsWithResiduals : CHART_HEIGHT.trends;
 
   const exportCsv = () => {
     if (!r) return;
     const t = r.trends;
-    const unit = it === 'annual_series' ? valueUnit : r.index.unit;
     const header = ['Year', `${r.index.label}${unit ? ` (${unit})` : ''}`, 'Linear trend', `${window}-yr Gaussian`, 'Residual'];
     downloadText(`${fileBase}.csv`, toCsv(header, t.years.map((y, i) => [y, t.values[i], t.trend_line[i], t.gaussian_smooth[i], t.residuals[i]])), 'text/csv');
   };
@@ -324,7 +339,18 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   return (
     <>
       <div className="controls-row">
-        {it === 'annual_series' ? <span className="thresh-inline muted">Annual values as imported{valueUnit ? ` (${valueUnit})` : ''}</span> : it === 'custom' ? <strong>{label}</strong> : <ThresholdControl it={it} cutoff={cutoffText} />}
+        {it === 'annual_series' ? (
+          <>
+            <SeriesControls group="annual" column={column} />
+            <span className="thresh-inline muted">Annual values as imported{valueUnit ? ` (${valueUnit})` : ''}</span>
+          </>
+        ) : it === 'monthly' ? (
+          <SeriesControls group="monthly" column={column} />
+        ) : it === 'custom' ? (
+          <strong>{label}</strong>
+        ) : (
+          <ThresholdControl it={it} cutoff={cutoffText} />
+        )}
         <div className="layer-checks" role="group" aria-label="Chart layers">
           {(
             [
@@ -357,16 +383,16 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       ) : chart ? (
         <>
           <div className="chart-slot">
-            <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={300} ariaLabel={`${label} at ${st.name}, ${scope.yearStart}–${scope.yearEnd}`} />
+            <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={height} ariaLabel={`${label} at ${st.name}, ${scope.yearStart}–${scope.yearEnd}`} />
           </div>
           {s.layers.resid && (
-            <div className="chart-slot" style={{ marginTop: -2 }}>
-              <PlotlyChart ref={residRef} data={chart.residData} layout={chart.residLayout} height={150} ariaLabel="Residuals from the linear trend" />
+            <div className="chart-slot" style={{ marginTop: 4 }}>
+              <PlotlyChart ref={residRef} data={chart.residData} layout={chart.residLayout} height={CHART_HEIGHT.residuals} ariaLabel="Residuals from the linear trend" />
             </div>
           )}
         </>
       ) : (
-        <div className="chart-placeholder" style={{ height: 300 }}>
+        <div className="chart-placeholder" style={{ height }}>
           Computing {label.toLowerCase()}…
         </div>
       )}
@@ -378,7 +404,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           {shift.mode === 'single' && ' This was a single-station test, which a steady long-term trend can also trigger.'}
           {r && shift.break_year !== null && (
             <div className="break-split">
-              <BreakComparison r={r} scope={req.scope} breakYear={shift.break_year} unit={it === 'annual_series' ? valueUnit : r.index.unit} />
+              <BreakComparison r={r} scope={req.scope} breakYear={shift.break_year} unit={unit} />
             </div>
           )}
           <div className="warn-actions">
@@ -424,7 +450,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             only · <strong>ns</strong> no clear trend.
           </p>
           <p>
-            <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Only valid years or seasons contribute daily observations to a percentile cutoff.
+            <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Monthly files need 10 of 12 months, or all 3 in a season. Only valid years or seasons contribute daily observations to a percentile cutoff.
           </p>
           <p>
             <strong>{window}-yr Gaussian</strong> smoothing uses weights ∝ exp(−k²/2σ²) with σ = window/6 = {fmtNum(sigma, 1)} yr, truncated at ±3σ, with reflected
@@ -446,7 +472,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           type="button"
           className="btn-maroon"
           onClick={() => {
-            dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, index: it === 'annual_series' ? s.cycles.index : it, series: 'residuals' } } });
+            dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, index: it === 'annual_series' || it === 'monthly' ? s.cycles.index : it, series: 'residuals' } } });
             dispatch({ type: 'setTab', tab: 'cycles' });
           }}
         >
@@ -469,32 +495,33 @@ function comparisonHomogeneity(quality: QualityAll, stationId: string, variable:
   if (!h) return 'Not tested';
   if (h.n < 10) return 'Too few years';
   if (h.break_year_disagreement) return 'Break years disagree';
-  return h.shift_detected ? `Possible ${variable} shift ~${h.break_year}` : 'No shift detected';
+  return h.shift_detected ? `Possible ${variable === 'series' ? '' : `${variable} `}shift ~${h.break_year}` : 'No shift detected';
 }
 
 const EXTREME_COLORS = { hot: C.red, warm_nights: C.amber, cold_days: C.blue, cold: '#3B426A' };
 
-function CompareTrends({ it }: { it: IndexType }) {
+function CompareTrends({ it }: { it: AnyIndexType }) {
   const { state } = useStore();
   const scope = useScope();
   const quality = useQuality();
   const s = state.settings;
   const chartRef = useRef<PlotHandle>(null);
-  const daily = dailyStations(state.stations);
+  const members = scope.members;
+  const column = members.length ? seriesColumn(state, scope, members[0]) : null;
   const common = scope.common;
   const [allExtremes, setAllExtremes] = useState(false);
-  const types: IndexType[] = isExtreme(it) && allExtremes ? EXTREME_ORDER : [it];
+  const types: AnyIndexType[] = isExtreme(it) && allExtremes ? EXTREME_ORDER : [it];
   const requests = types.map((t) => {
-    if (!common || !daily.length) return null;
+    if (!common || !members.length) return null;
     const payload = {
-      station_ids: daily.map((d) => d.id),
+      station_ids: members.map((d) => d.id),
       index_types: [t],
       year_start: common[0],
       year_end: common[1],
-      ...indexOptions(t, s),
+      ...indexOptions(t, s, column),
       display_units: s.units,
     };
-    return { fn: 'api_compare_all', payload, scope: scopeKey('compare', { st: revisions(daily), ...payload }) };
+    return { fn: 'api_compare_all', payload, scope: scopeKey('compare', { st: revisions(members), ...payload }) };
   });
   const results = useAnalyses<CompareResult>(requests);
   const loading = results.some((r) => r.loading);
@@ -502,10 +529,10 @@ function CompareTrends({ it }: { it: IndexType }) {
   const current = results.filter((r) => !r.stale);
   const rows = current.flatMap((r) => r.data?.rows ?? []);
   const engineErrors = current.flatMap((r) => r.data?.errors ?? []);
-  const check = (r: CompareRow) => comparisonHomogeneity(quality, r.station_id, indexVariable(r.index_type, s));
+  const check = (r: CompareRow) => comparisonHomogeneity(quality, r.station_id, indexVariable(r.index_type, s, column));
   const checking = rows.some((r) => check(r) === 'Checking…');
   const names = new Map(state.stations.map((x) => [x.id, x.name]));
-  const order = daily.map((d) => d.id);
+  const order = members.map((d) => d.id);
 
   const chart = useMemo(() => {
     if (!rows.length) return null;
@@ -516,15 +543,15 @@ function CompareTrends({ it }: { it: IndexType }) {
       return {
         type: 'bar',
         orientation: 'h',
-        name: SUBJECT[t],
+        name: subject(t, column),
         y: rs.map((r) => names.get(r.station_id) ?? r.station_name),
         x: rs.map((r) => r.slope_per_decade),
         text: rs.map((r) => activeSig(r, s.adjustAutocorr)),
         textposition: 'outside',
         cliponaxis: false,
-        textfont: { size: 11, color: C.ink },
+        textfont: { size: 12.5, weight: 600, color: C.ink },
         marker: { color: isExtreme(t) ? EXTREME_COLORS[t] : C.maroon },
-        hovertemplate: `%{y}: %{x:+.2f} ${unit}/decade (%{text})<extra>${SUBJECT[t]}</extra>`,
+        hovertemplate: `%{y}: %{x:+.2f} ${unit}/decade (%{text})<extra>${subject(t, column)}</extra>`,
       };
     });
     const maxAbs = Math.max(1e-6, ...rows.map((r) => Math.abs(r.slope_per_decade ?? 0)));
@@ -535,8 +562,8 @@ function CompareTrends({ it }: { it: IndexType }) {
         bargap: 0.35,
         hovermode: 'closest',
         showlegend: types.length > 1,
-        legend: { orientation: 'h', y: 1.12, x: 0, font: { size: 12 } },
-        margin: { l: 10, r: 30, t: types.length > 1 ? 30 : 8, b: 40 },
+        legend: { orientation: 'h', y: 1.02, yanchor: 'bottom', x: 0, xanchor: 'left', font: { size: 12.5 } },
+        margin: { l: 10, r: 34, t: types.length > 1 ? 40 : 10, b: 48 },
         xaxis: axis({
           title: axisTitle(`Trend (${perDecadeUnit(unit)})`),
           range: [-maxAbs * 1.3, maxAbs * 1.3],
@@ -549,7 +576,8 @@ function CompareTrends({ it }: { it: IndexType }) {
     };
   }, [types.join(','), JSON.stringify(rows.map((r) => [r.station_id, r.index_type, r.slope_per_decade, r.significance, r.significance_adjusted, r.unit])), [...names].join(), s.adjustAutocorr]);
 
-  if (!daily.length) return <p className="info-note">Compare All works with daily station files. The loaded stations are annual series.</p>;
+  const height = Math.max(190, 84 + members.length * (types.length > 1 ? 116 : 46));
+
   if (!common) return <p className="info-note">The loaded stations have no complete years in common within {scope.yearStart}–{scope.yearEnd}.</p>;
 
   const exportCsv = () => {
@@ -572,7 +600,11 @@ function CompareTrends({ it }: { it: IndexType }) {
   return (
     <>
       <div className="controls-row">
-        {it !== 'custom' && <ThresholdControl it={it} cutoff={null} />}
+        {it === 'monthly' || it === 'annual_series' ? (
+          <SeriesControls group={it === 'monthly' ? 'monthly' : 'annual'} column={column} />
+        ) : (
+          it !== 'custom' && <ThresholdControl it={it} cutoff={null} />
+        )}
         {isExtreme(it) && (
           <label className="thresh-inline">
             <input type="checkbox" checked={allExtremes} onChange={(e) => setAllExtremes(e.target.checked)} />
@@ -587,16 +619,16 @@ function CompareTrends({ it }: { it: IndexType }) {
         </div>
       ) : chart ? (
         <div className="chart-slot">
-          <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={Math.max(170, 70 + daily.length * (types.length > 1 ? 104 : 40))} ariaLabel="Trend per decade by station" />
+          <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={height} ariaLabel="Trend per decade by station" />
         </div>
       ) : (
-        <div className="chart-placeholder" style={{ height: 180 }}>
+        <div className="chart-placeholder" style={{ height }}>
           {loading ? 'Comparing stations…' : 'No results'}
         </div>
       )}
       <p className="sec-note" style={{ margin: '0 0 4px' }}>
         Common period {common[0]}–{common[1]}
-        {state.stations.length > daily.length ? ' · annual-series files are not included' : ''}
+        {state.stations.length > members.length ? ` · only ${scope.group} files are included` : ''}
         {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
       </p>
       <div className="table-scroll">
@@ -670,19 +702,23 @@ export function TrendsTab() {
   const scope = useScope();
   const s = state.settings;
   const st = scope.station;
-  const annual = !scope.isCompare && st?.kind === 'annual_series';
+  const group = scope.isCompare ? scope.group : st ? stationGroup(st) : 'daily';
   const columns = indexColumns(state, scope);
   const available = (it: IndexType) => hasVariable(columns, it);
   const extreme = available(s.lastExtreme) ? s.lastExtreme : EXTREME_ORDER.find(available) ?? 'hot';
   const it = isExtreme(s.index) ? extreme : s.index;
 
-  if (annual && st) {
-    return (
+  if (group !== 'daily') {
+    const type = group === 'monthly' ? 'monthly' : 'annual_series';
+    if (scope.isCompare) return <><CompareGroupSelect /><CompareTrends it={type} /></>;
+    return st && (
       <>
         <p className="sec-note" style={{ margin: '0 0 10px' }}>
-          {st.name} is an annual series; it is shown as imported, so the daily-index tabs do not apply.
+          {group === 'monthly'
+            ? `${st.name} is a monthly file. Its months are combined into one value per year or season, so the daily-index tabs do not apply.`
+            : `${st.name} is an annual series; it is shown as imported, so the daily-index tabs do not apply.`}
         </p>
-        <SingleTrends st={st} it="annual_series" />
+        <SingleTrends st={st} it={type} />
       </>
     );
   }
@@ -696,6 +732,7 @@ export function TrendsTab() {
     : `This index needs ${isExtreme(it) ? 'TMAX or TMIN' : 'PRCP'}. Choose another index or use Custom Index with a numeric column.`;
   return (
     <>
+      {scope.isCompare && <CompareGroupSelect />}
       <div className="index-tabs" role="tablist" aria-label="Climate index">
         {tabs.map(([type, label]) => (
           <button
