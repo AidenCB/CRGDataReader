@@ -23,18 +23,21 @@ python3 scripts/fetch_ghcnd.py USW00094728 USW00014732 --start 1980 --end 2010 -
 
 ## Use from AI agents (MCP)
 
-`mcp-server/` lets an AI agent run the same climate engine as the website, without opening the website. It is a local [MCP](https://modelcontextprotocol.io) server with six read-only tools:
+`mcp-server/` lets an AI agent run the same climate engine as the website, without opening the website. It is a local [MCP](https://modelcontextprotocol.io) server with seven read-only tools:
 
 | Tool | What it does |
 |---|---|
-| `list_data_files` | Lists the `.csv`, `.tsv` and `.txt` files in the data folder |
+| `list_data_files` | Lists the `.csv`, `.tsv`, `.txt` and `.cal3` files in the data folder |
 | `inspect_file` | Stations, dates, columns, units, repaired rows and warnings |
 | `check_quality` | Missing data, and sudden shifts from station moves or new instruments |
 | `analyze_trend` | Hot days, cold days, rain and storm indices with linear and Mann-Kendall trends |
 | `find_cycles` | MESA and wavelet cycles |
+| `analyze_spells` | Runs of consecutive hot, dry or air-mass days: trends, persistence, and extremes by day in the run |
 | `compare_stations` | One index across several stations over their shared years |
 
 Hot and cold day cutoffs can use a fixed reference period (for example 1981–2010). Values are used as recorded: the tools detect equipment changes but do not correct for them. Excel files work only on the website.
+
+`analyze_spells` works on weather alone, or with daily air masses from a [Spatial Synoptic Classification](https://sheridan.geog.kent.edu/ssc.html) `.cal3` file or a table with `DATE` and `AIR_MASS` columns. A missing day always ends a run.
 
 ### Setup
 

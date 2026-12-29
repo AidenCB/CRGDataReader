@@ -27,6 +27,7 @@ from .indices import ANNUAL_VARIABLES, compute_annual_index, compute_annual_vari
 from .noaa import parse_delimited_text
 from .quality import BREAK_YEAR_TOLERANCE, compute_coverage, homogeneity_check
 from .spectral import compute_mesa
+from .spells import compute_spells, parse_air_mass_text
 from .trends import analyze_trends
 from .wavelet import compute_morlet_cwt
 
@@ -36,6 +37,7 @@ __all__ = [
     "api_quality",
     "api_index_and_trends",
     "api_cycles",
+    "api_spells",
     "api_compare_all",
     "api_sync_station",
     "api_clear_cache",
@@ -476,6 +478,35 @@ def api_cycles(p: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as exc:
             out["errors"]["wavelet"] = str(exc)
     return out
+
+
+_SPELL_KEYS = ("season", "min_length", "outcomes", "year_start", "year_end", "percentile", "baseline",
+               "heavy_threshold", "rain_year_start", "display_units", "min_valid_fraction", "include_annual_values")
+
+
+@_endpoint
+def api_spells(p: Dict[str, Any]) -> Dict[str, Any]:
+    """Runs of consecutive target days. Payload: ``{station|station_id, target,
+    air_mass_text?, air_mass_filename?, season?, min_length?, outcomes?,
+    year_start?, year_end?, percentile?, baseline?, heavy_threshold?,
+    rain_year_start?, display_units?, min_valid_fraction?,
+    include_annual_values?}``. See :func:`crg_climate.spells.compute_spells`."""
+    st = _station(p)
+    if st.get("kind") == "annual_series":
+        raise ValueError("Spells need daily data, but this file holds one value per year.")
+    if not p.get("target"):
+        raise ValueError("Provide 'target'.")
+    air_mass = None
+    if p.get("air_mass_text") is not None:
+        air_mass = parse_air_mass_text(p["air_mass_text"], p.get("air_mass_filename") or "air masses")
+    result = compute_spells(
+        st["rows"], st["columns"], p["target"], air_mass,
+        source_units=st.get("sourceUnits") or "imperial",
+        date_column=st.get("dateColumn") or "DATE",
+        calendar=_calendar(st),
+        **{k: p[k] for k in _SPELL_KEYS if p.get(k) is not None},
+    )
+    return {"station_id": st.get("id"), "station_name": st.get("name"), **result}
 
 
 @_endpoint

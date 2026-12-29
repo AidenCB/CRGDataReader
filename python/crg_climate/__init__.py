@@ -9,6 +9,7 @@ noaa        Parse NOAA GHCN-Daily CSVs, annual ``.txt`` series and generic table
 quality     Per-variable coverage and homogeneity (Pettitt + SNHT) tests.
 indices     Daily data -> annual indices (hot/cold days, precipitation, storms).
 trends      Linear + Mann-Kendall/Theil-Sen trends, detrending, Gaussian low-pass.
+spells      Runs of consecutive hot, dry, ... or air-mass days, and what each day brings.
 spectral    Maximum Entropy (Burg) spectral analysis with red-noise significance.
 wavelet     Morlet continuous wavelet transform (Torrence & Compo 1998).
 worker_api  JSON-in / JSON-out wrappers for the Web Worker.
@@ -17,6 +18,7 @@ worker_api  JSON-in / JSON-out wrappers for the Web Worker.
 from .indices import ANNUAL_VARIABLES, INDEX_TYPES, compute_annual_index, compute_annual_variable, convert_precip, convert_temperature
 from .noaa import infer_source_units, parse_date, parse_delimited_text, short_station_name
 from .quality import compute_coverage, homogeneity_check, pettitt_test, snht_critical_value, snht_test
+from .spells import compute_spells, parse_air_mass_text, spell_days
 from .spectral import burg, compute_mesa
 from .trends import analyze_trends, gaussian_lowpass, linear_trend, mann_kendall, significance_code, theil_sen
 from .wavelet import compute_morlet_cwt, morlet_flambda
@@ -45,6 +47,9 @@ __all__ = [
     "theil_sen",
     "gaussian_lowpass",
     "significance_code",
+    "compute_spells",
+    "parse_air_mass_text",
+    "spell_days",
     "compute_mesa",
     "burg",
     "compute_morlet_cwt",

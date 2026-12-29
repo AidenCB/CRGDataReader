@@ -11,7 +11,7 @@ import stat
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-EXTENSIONS = (".csv", ".tsv", ".txt")
+EXTENSIONS = (".csv", ".tsv", ".txt", ".cal3")
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_LISTED = 200
 MAX_SCANNED = 20_000

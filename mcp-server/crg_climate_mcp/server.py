@@ -30,6 +30,9 @@ Start with list_data_files, then inspect_file. Before reporting a trend, run che
 instrument changes can look like climate change. When you report a result, include the period, the cutoff and its \
 baseline, the excluded years, and both p-values.
 
+For runs of consecutive hot, dry or air-mass days, use analyze_spells. Daily air-mass files (.cal3) belong in its \
+air_mass_file, not in the other tools.
+
 Values are used as recorded. check_quality finds station and equipment changes but nothing here corrects for them, so \
 say "not homogenized" when reporting a trend, and do not expect a match with results from NOAA-adjusted data.
 
@@ -41,6 +44,7 @@ MAX_STATIONS = 12
 CACHED_FILES = 8
 
 Index = Literal["hot", "warm_nights", "cold_days", "cold", "prcp", "heavy", "storm5"]
+Condition = Literal["warm_nights", "hot", "heavy", "cold_days", "cold", "dry", "wet"]
 Year = Annotated[int, Field(ge=1000, le=2999)]
 FileName = Annotated[str, Field(min_length=1, max_length=500, description="A name returned by list_data_files.")]
 StationName = Annotated[Optional[str], Field(
@@ -132,12 +136,15 @@ class Engine:
         print(reply["traceback"], file=sys.stderr)
         raise ToolError("The engine could not analyse this data. Details are in the server log.")
 
+    def read(self, name: str) -> Tuple[str, str, Tuple[int, int]]:
+        try:
+            return self.folder.read(name)
+        except DataFolderError as exc:
+            raise ToolError(_clean(str(exc))) from None
+
     def load(self, name: str) -> dict[str, Any]:
         with self._lock:
-            try:
-                text, relative, version = self.folder.read(name)
-            except DataFolderError as exc:
-                raise ToolError(_clean(str(exc))) from None
+            text, relative, version = self.read(name)
             cached = self._parsed.get(relative)
             if cached and cached[0] == version:
                 self._parsed.move_to_end(relative)
@@ -390,6 +397,60 @@ def build_server(folder: DataFolder) -> MCPServer:
                                     "interpolated_years": wavelet["interpolated_years"]},
             "errors": result["errors"],
         }))
+
+    @server.tool(annotations=read_only)
+    def analyze_spells(
+        file: FileName,
+        target: Annotated[str, Field(min_length=1, max_length=60, description=(
+            "What makes a day count. Weather: hot, warm_nights, cold_days, cold, heavy, dry (PRCP < 0.01 in) or wet. "
+            "With air_mass_file, also an air mass: MT, DT, TR, MM, MP, DM, DP or a name such as 'Moist Tropical'."))],
+        air_mass_file: Annotated[Optional[FileName], Field(description=(
+            "Daily air masses for the same place: an SSC .cal3 file, or a table with DATE and AIR_MASS columns."))] = None,
+        station: StationName = None,
+        season: Annotated[Literal["all", "DJF", "MAM", "JJA", "SON"], Field(
+            description="Days to evaluate. Spells are still counted across the season's edges.")] = "all",
+        min_length: Annotated[int, Field(ge=2, le=60, description="Days a spell must last to count as long.")] = 4,
+        outcomes: Annotated[Optional[List[Condition]], Field(min_length=1, max_length=7, description=(
+            "Weather to measure on each day of a spell. Default: warm_nights, hot and heavy."))] = None,
+        year_start: YearStart = None,
+        year_end: YearEnd = None,
+        percentile: Annotated[float, Field(ge=50, lt=100, description=(
+            "Cutoff for hot and warm_nights. cold_days and cold use 100 minus this."))] = 95,
+        baseline_start: Baseline = None,
+        baseline_end: Baseline = None,
+        heavy_threshold: Annotated[Optional[float], Field(gt=0, le=10_000, description=(
+            "Heavy rain is this amount or more, in the chosen units. Default 1 in (25.4 mm)."))] = None,
+        rain_year_start: Annotated[Optional[Year], Field(
+            description="Ignore precipitation before this year, e.g. where early rain records are unreliable.")] = None,
+        units: Units = "imperial",
+        include_annual_values: Annotated[bool, Field(
+            description="Also return every year's long-spell counts, trend lines and 9-year low-pass.")] = False,
+    ) -> dict[str, Any]:
+        """Analyse runs of consecutive hot, dry, ... or air-mass days: how often, how long, and what each day brings.
+
+        Returns trends in long spells, day-to-day persistence, and how often extremes occur by day in the spell and
+        on the breakout day after it. With an air-mass file, also by yesterday's and today's air mass. A missing day
+        always ends a spell.
+        """
+        st = engine.station(file, station)
+        if (baseline_start is None) != (baseline_end is None):
+            raise ToolError("Give both baseline_start and baseline_end.")
+        payload: dict[str, Any] = {
+            "station": st, "target": target, "season": season, "min_length": min_length, "outcomes": outcomes,
+            "year_start": year_start, "year_end": year_end, "percentile": percentile,
+            "baseline": None if baseline_start is None else [baseline_start, baseline_end],
+            "heavy_threshold": heavy_threshold, "rain_year_start": rain_year_start, "display_units": units,
+            "include_annual_values": include_annual_values,
+        }
+        if air_mass_file is not None:
+            payload["air_mass_text"], payload["air_mass_filename"], _ = engine.read(air_mass_file)
+        result = engine.call("api_spells", payload)
+        trend = result["long_spell_trend"]
+        trend["excluded_years"] = _excluded(trend["excluded_years"])
+        if air_mass_file is not None:
+            result["air_mass"] = {"file": payload["air_mass_filename"], **result["air_mass"]}
+        body = {k: v for k, v in result.items() if k not in ("station_id", "station_name")}
+        return _clean(_short({"station": _identity(st), **body}))
 
     @server.tool(annotations=read_only)
     def compare_stations(
