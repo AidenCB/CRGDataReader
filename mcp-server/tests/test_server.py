@@ -307,6 +307,24 @@ async def test_spells_with_an_air_mass_file(client):
 
 
 @pytest.mark.anyio
+async def test_spells_report_inference_and_the_calendar(tmp_path):
+    (tmp_path / "long.csv").write_text(station_csv("USW00000003", "GAMMA AIRPORT, NY US", start=1948))
+    (tmp_path / "long.cal3").write_text(air_masses(date(1948, 1, 1), date(2010, 3, 1)))
+    args = dict(file="long.csv", target="MT", air_mass_file="long.cal3", season="JJA", outcomes=["hot"],
+                bootstrap_n=200, permutation_n=200)
+    async with Client(build_server(DataFolder(tmp_path)), raise_exceptions=True) as client:
+        out = await ok(client, "analyze_spells", **args)
+        assert await ok(client, "analyze_spells", **args) == out  # same seed
+    change = out["persistence"]["inference"]["changes"]["frequency_pct"]
+    assert len(change["ci95"]) == 2 and 0 < change["p_value"] <= 1
+    table = out["by_day_in_spell"]["versus_calendar"]["within_long_spells"]["hot"]
+    assert len(table["days"]) == len(table["expected_rate_calendar_year"]) == len(table["excess_over_calendar_year_ci95"])
+    assert {"expected_rate_calendar", "excess_over_calendar_ci95"} <= set(out["transitions"])
+    text = [*out["summary"], *out["notes"], *(v for v in out["calendar_baseline"].values() if isinstance(v, str))]
+    assert len(out["summary"]) == 5 and not any(line.endswith("…") for line in text)
+
+
+@pytest.mark.anyio
 async def test_weather_spells_match_the_annual_index_cutoff(client):
     baseline = {"baseline_start": 1981, "baseline_end": 1990}
     index = await ok(client, "analyze_trend", file="alpha.csv", index="hot", units="metric", **baseline)
@@ -327,6 +345,7 @@ async def test_weather_spells_match_the_annual_index_cutoff(client):
     ({"target": "hot", "baseline_start": 1981}, "both baseline_start"),
     ({"target": "hot", "file": "annual.txt"}, "daily data"),
     ({"target": "hot", "min_length": 1}, "min_length"),
+    ({"target": "hot", "bootstrap_n": 10**9}, "bootstrap_n"),
 ])
 async def test_bad_spell_requests_get_a_clear_error(client, args, message):
     text = await refused(client, "analyze_spells", **{"file": "alpha.csv", **args})

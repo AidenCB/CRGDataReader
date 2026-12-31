@@ -66,6 +66,7 @@ from ._resample import (
 from ._util import SEASON_MONTHS, DailyCalendar, clean_float, first_winter_month
 from .indices import TEMPERATURE_EXTREMES, _system
 from .spells import (
+    _OUTCOME_NAMES,
     _SSC_NAMES,
     WEATHER_CONDITIONS,
     _analysis_period,
@@ -93,9 +94,6 @@ _LOOSE_SHARE = 50
 _UNEVEN_COVERAGE = 0.03
 #: So does an air mass whose weather was measured on a share of its days that differs by more points than this.
 _COVERAGE_SHIFT = 3
-
-_OUTCOME_NAMES = {"hot": "hot days", "warm_nights": "warm nights", "cold_days": "cold days", "cold": "cold nights",
-                  "heavy": "heavy-rain days", "dry": "dry days", "wet": "wet days"}
 
 
 # ---------------------------------------------------------------------------

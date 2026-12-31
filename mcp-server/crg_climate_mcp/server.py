@@ -31,7 +31,9 @@ instrument changes can look like climate change. When you report a result, inclu
 baseline, the excluded years, and both p-values. significance uses the raw p-values; prefer significance_adjusted, \
 which accounts for autocorrelation between years.
 
-For runs of consecutive hot, dry or air-mass days, use analyze_spells. For yearly counts of air-mass days, which air \
+For runs of consecutive hot, dry or air-mass days, use analyze_spells. Report the intervals and p-values in \
+persistence.inference with any early-to-late change, and give extremes by day of a spell next to their expected_rate, \
+since long spells cluster in midsummer and in recent years. For yearly counts of air-mass days, which air \
 masses bring the extremes, and why those extremes changed, use analyze_air_mass; report its confidence intervals with \
 any share, and check weather_coverage before calling a frequency part a change in the air mass. Daily air-mass files (.cal3) belong in the air_mass_file of these two tools, not in the others.
 
@@ -527,12 +529,17 @@ def build_server(folder: DataFolder) -> MCPServer:
         units: Units = "imperial",
         include_annual_values: Annotated[bool, Field(
             description="Also return every year's long-spell counts, trend lines and 9-year low-pass.")] = False,
+        bootstrap_n: BootstrapN = 2000,
+        permutation_n: PermutationN = 2000,
+        seed: Seed = 0,
     ) -> dict[str, Any]:
         """Analyse runs of consecutive hot, dry, ... or air-mass days: how often, how long, and what each day brings.
 
         Returns trends in long spells, day-to-day persistence, and how often extremes occur by day in the spell and
         on the breakout day after it. With an air-mass file, also by yesterday's and today's air mass. A missing day
-        always ends a spell.
+        always ends a spell. With 60 years or more, the early-to-late changes in frequency, persistence and long spells
+        have 95% intervals and permutation p-values. Outcomes by spell day and transition are compared with the rate
+        expected from the calendar date, and from the date and the year's own level. Start with summary.
         """
         st = engine.station(file, station)
         if (baseline_start is None) != (baseline_end is None):
@@ -542,7 +549,8 @@ def build_server(folder: DataFolder) -> MCPServer:
             "year_start": year_start, "year_end": year_end, "percentile": percentile,
             "baseline": None if baseline_start is None else [baseline_start, baseline_end],
             "heavy_threshold": heavy_threshold, "rain_year_start": rain_year_start, "display_units": units,
-            "include_annual_values": include_annual_values,
+            "include_annual_values": include_annual_values, "bootstrap_n": bootstrap_n, "permutation_n": permutation_n,
+            "seed": seed,
         }
         if air_mass_file is not None:
             payload["air_mass_text"], payload["air_mass_filename"], _ = engine.read(air_mass_file)

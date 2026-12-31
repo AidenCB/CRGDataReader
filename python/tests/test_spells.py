@@ -8,6 +8,9 @@ import numpy as np
 import pytest
 
 from crg_climate import compute_air_mass, compute_spells, parse_air_mass_text, spell_days, worker_api
+from crg_climate._calendar_baseline import CalendarBaseline, calendar_slots, climatology, describe_rise
+from crg_climate._util import DailyCalendar
+from crg_climate.spells import _persistence_inference, _windows
 
 COLUMNS = ["DATE", "TMAX", "TMIN", "PRCP"]
 CODES = {"DM": 10, "DP": 20, "DT": 30, "MM": 40, "MP": 50, "MT": 60, "TR": 70, None: 80}
@@ -316,6 +319,223 @@ def test_trend_persistence_and_early_late_windows():
     assert one["frequency_only_pct"] == one["late_expected_pct"] > one["early_expected_pct"]
     assert one["persistence_only_pct"] == one["early_expected_pct"]
 
+    found = p["inference"]
+    assert found["years_used"] == {"early": 30, "late": 30} and found["cautions"] == []
+    changes = found["changes"]
+    assert changes["frequency_pct"]["change"] == pytest.approx(100 * 4 / 92)
+    assert changes["frequency_pct"]["p_value"] < 0.001 and changes["frequency_pct"]["reliable"]
+    assert (changes["persistence_pct"]["change"], changes["persistence_pct"]["p_value"]) == (0, 1)
+    per_year = changes["long_spell_days_per_year"]
+    assert (per_year["early"], per_year["late"], per_year["ci95"]) == (2, 3, [1, 1])
+    split = changes["expected_long_spell_day_pct"]
+    assert split["frequency_only"]["change"] == pytest.approx(split["total"]["change"])
+    assert split["persistence_only"]["change"] == split["interaction"]["change"] == 0
+    assert split["persistence_only"]["p_value"] == split["interaction"]["p_value"] == 1
+
+
+def random_summers(seed, stay, first=1950, last=2013, **weather):
+    """Summers whose days follow a two-state chain. ``stay`` gives (enter, stay) chances for a year."""
+    rng = random.Random(seed)
+    days = [date(first, 1, 1) + timedelta(days=i) for i in range((date(last, 12, 31) - date(first, 1, 1)).days + 1)]
+    classes, wet = [], False
+    for d in days:
+        enter, remain = stay(d.year)
+        wet = d.month in (6, 7, 8) and rng.random() < (remain if wet else enter)
+        classes.append("MT" if wet else "DM")
+    return days, make(f"{first}-01-01", classes, **{k: f(days, classes, rng) for k, f in weather.items()})
+
+
+def test_persistence_inference_matches_the_pooled_split_and_its_resamples():
+    _, (rows, cal3) = random_summers(1, lambda y: (0.15, 0.5) if y < 1982 else (0.2, 0.65))
+    for i in range(0, len(rows), 11):
+        rows[i]["PRCP"] = None
+    out = spells(rows, cal3, season="JJA", bootstrap_n=400, permutation_n=300, seed=5)
+    p, found = out["persistence"], out["persistence"]["inference"]
+    assert found["inference"] == {"bootstrap_n": 400, "permutations": 300, "permutation_test": "monte_carlo", "seed": 5}
+    changes, one = found["changes"], p["late_if_only_one_changed"]
+    for name in ("frequency_pct", "persistence_pct"):
+        for period in ("early", "late"):
+            assert changes[name][period] == pytest.approx(p[period][name], abs=1e-3)
+    assert changes["long_spell_day_pct"]["late"] == pytest.approx(p["late"]["long_spell_day_pct"]["observed"], abs=1e-3)
+    trend = out["long_spell_trend"]["days_in_long_spells_per_year"]
+    assert changes["long_spell_days_per_year"]["early"] == pytest.approx(trend["early_mean"], abs=1e-3)
+    split = {k: v["change"] for k, v in changes["expected_long_spell_day_pct"].items()}
+    assert split["frequency_only"] == pytest.approx(one["frequency_only_pct"] - one["early_expected_pct"], abs=2e-3)
+    assert split["persistence_only"] == pytest.approx(one["persistence_only_pct"] - one["early_expected_pct"], abs=2e-3)
+    assert split["total"] == pytest.approx(one["late_expected_pct"] - one["early_expected_pct"], abs=2e-3)
+    assert split["frequency_only"] + split["persistence_only"] + split["interaction"] == pytest.approx(split["total"])
+    assert split["frequency_minus_persistence"] == pytest.approx(split["frequency_only"] - split["persistence_only"])
+    assert changes["expected_long_spell_day_pct"]["frequency_minus_persistence"]["p_value"] is None
+
+    # The same resamples of whole years, one at a time.
+    target = {r["DATE"]: "60" == line.split()[2] for r, line in zip(rows, cal3.splitlines())}
+    pairs, stays = {}, {}
+    for a, b in zip(rows, rows[1:]):
+        if target[a["DATE"]] and b["DATE"][5:7] in ("06", "07", "08"):
+            y = int(b["DATE"][:4])
+            pairs[y], stays[y] = pairs.get(y, 0) + 1, stays.get(y, 0) + target[b["DATE"]]
+    rng, draws = np.random.default_rng(5), []
+    picks = [rng.integers(0, 30, (400, 30)) + start for start in (1950, 1984)]
+    for early, late in zip(*picks):
+        s0, s1 = (sum(stays.get(y, 0) for y in ys) / sum(pairs.get(y, 0) for y in ys) for ys in (early, late))
+        draws.append(100 * (s1 - s0))
+    assert changes["persistence_pct"]["ci95"] == pytest.approx(np.percentile(draws, [2.5, 97.5]))
+    assert spells(rows, cal3, season="JJA", bootstrap_n=400, permutation_n=300, seed=5) == out
+    assert any("share of JJA days" in line and "permutation p" in line for line in out["summary"])
+
+
+def summer_arrays(first=1950, last=2013):
+    """A calendar, the season's year for each day (0 outside June to August) and the day of the year."""
+    axis = DailyCalendar([{"DATE": f"{first}-01-01"}, {"DATE": f"{last}-12-31"}], variables=[])
+    n = axis.ordinal0 + np.arange(axis.year.size) - np.array([date(y, 1, 1).toordinal() for y in axis.year])
+    return axis, np.where(np.isin(axis.month, (6, 7, 8)), axis.year, 0), n
+
+
+def chain(rng, summer, stay, enter=0.2):
+    """Target days that begin with chance ``enter`` and continue with chance ``stay`` (one per day)."""
+    out, state = np.zeros(summer.size, bool), False
+    draws = rng.random(summer.size)
+    for i in np.flatnonzero(summer):
+        state = out[i] = draws[i] < (stay[i] if state else enter)
+    return out
+
+
+def test_persistence_p_values_are_calibrated():
+    """Records whose summers all follow one chain: about 5% may look significant."""
+    axis, year, _ = summer_arrays()
+    valid, usable = np.ones(year.size, bool), list(range(1950, 2014))
+    rng, trials, alarms = np.random.default_rng(4), 200, {}
+    for seed in range(trials):
+        hit = chain(rng, year > 0, np.full(year.size, 0.55))
+        found = _persistence_inference(hit, valid, spell_days(hit, valid), year > 0, year, usable, _windows(usable), 4,
+                                       100, 200, seed)["changes"]
+        for name in ("frequency_pct", "persistence_pct", "long_spell_days_per_year"):
+            alarms[name] = alarms.get(name, 0) + (found[name]["p_value"] <= 0.05)
+    assert all(count / trials < 0.112 for count in alarms.values()), alarms  # four standard errors above 5%
+
+
+def test_too_few_years_with_spells_are_not_relied_on():
+    days, (rows, cal3) = random_summers(2, lambda y: (0.0, 0.0) if 1951 < y < 1983 else (0.2, 0.6))
+    found = spells(rows, cal3, season="JJA", bootstrap_n=200)["persistence"]["inference"]
+    assert found["years_with"]["target_days"]["early"] == 2
+    assert not found["changes"]["frequency_pct"]["reliable"] and not found["changes"]["persistence_pct"]["reliable"]
+    assert "Too few separate years" in found["cautions"][0]
+    # No target day at all in the early period: nothing to divide by, and still valid JSON.
+    _, (rows, cal3) = random_summers(2, lambda y: (0.0, 0.0) if y < 1983 else (0.2, 0.6))
+    none = spells(rows, cal3, season="JJA", bootstrap_n=200)
+    found = none["persistence"]["inference"]["changes"]
+    assert found["persistence_pct"]["change"] is found["expected_long_spell_day_pct"]["total"]["change"] is None
+    assert found["persistence_pct"]["p_value"] is None and found["frequency_pct"]["change"] > 0
+    json.dumps(none, allow_nan=False)
+
+
+# --- the seasonal calendar -------------------------------------------------
+
+
+def versus(out, outcome="heavy", spells_="within_long_spells"):
+    """The calendar table by day label."""
+    table = out["by_day_in_spell"]["versus_calendar"][spells_][outcome]
+    keys = [k for k in table if k not in ("days", "day_1_to_4plus")]
+    return {day: {k: table[k][i] for k in keys} for i, day in enumerate(table["days"])}, table["day_1_to_4plus"]
+
+
+def test_calendar_slots_line_up_across_leap_years_and_new_year():
+    axis = DailyCalendar([{"DATE": "2003-12-30"}, {"DATE": "2005-03-02"}], variables=[])
+    slot = dict(zip((date(2003, 12, 30) + timedelta(days=i) for i in range(axis.year.size)), calendar_slots(axis).tolist()))
+    assert [slot[date(2004, 2, 28)], slot[date(2004, 2, 29)], slot[date(2004, 3, 1)]] == [58, 59, 60]
+    assert [slot[date(2005, 2, 28)], slot[date(2005, 3, 1)]] == [58, 60]
+    assert slot[date(2003, 12, 31)] == slot[date(2004, 12, 31)] == 365 and slot[date(2004, 1, 1)] == 0
+    # An outcome every December 31 is seen from December 24 to January 7, and no further.
+    days = np.array(list(slot.values()))
+    rate = climatology(days, days == 365, np.ones(days.size, bool))
+    assert np.flatnonzero(rate > 0).tolist() == [*range(7), *range(358, 366)]
+
+
+def test_expected_rates_match_a_naive_count():
+    def rain(days, classes, rng):
+        return [None if rng.random() < 0.05 else 1.5 if rng.random() < 0.05 + (d.month == 8) * (d.year - 1995) / 40
+                + (c == "MT") * 0.2 else 0 for d, c in zip(days, classes)]
+
+    days, (rows, cal3) = random_summers(3, lambda y: (0.3, 0.7), 1996, 2007, PRCP=rain)
+    out = spells(rows, cal3, season="JJA", year_start=1997, year_end=2006, bootstrap_n=100)
+    wet = {d: r["PRCP"] and r["PRCP"] >= 1 for d, r in zip(days, rows) if r["PRCP"] is not None}
+    target = {d: line.endswith("60") for d, line in zip(days, cal3.splitlines())}
+
+    def usual(d):
+        near = [date(y, d.month, d.day) + timedelta(days=k) for y in range(1997, 2007) for k in range(-7, 8)]
+        seen = [bool(wet[n]) for n in near if n in wet]
+        return sum(seen) / len(seen)
+
+    summer = [d for d in wet if d.month in (6, 7, 8) and 1997 <= d.year <= 2006]
+    p = {d: usual(d) for d in summer}
+    level = {y: sum(bool(wet[d]) for d in summer if d.year == y) / sum(p[d] for d in summer if d.year == y)
+             for y in range(1997, 2007)}
+
+    def position(d):
+        n = 0
+        while target.get(d - timedelta(days=n)):
+            n += 1
+        return n
+
+    table, rise = versus(out, spells_="all_spells")
+    for label, inside in (("Day 1", lambda n: n == 1), ("Day 3", lambda n: n == 3), ("Day 4+", lambda n: n >= 4)):
+        group = [d for d in summer if inside(position(d))]
+        cell = table[label]
+        observed = 100 * np.mean([bool(wet[d]) for d in group])
+        expected = 100 * np.mean([p[d] for d in group]), 100 * np.mean([min(1, p[d] * level[d.year]) for d in group])
+        assert cell["n"] == len(group) and cell["observed_rate"] == pytest.approx(observed, abs=0.01)
+        for kind, value in zip(("calendar", "calendar_year"), expected):
+            assert cell[f"expected_rate_{kind}"] == pytest.approx(value, abs=0.01)
+            assert cell[f"excess_over_{kind}"] == pytest.approx(observed - value, abs=0.01)
+            low, high = cell[f"excess_over_{kind}_ci95"]
+            assert low <= cell[f"excess_over_{kind}"] <= high
+    for kind in ("calendar", "calendar_year"):
+        assert rise[f"excess_rise_over_{kind}"] == pytest.approx(
+            table["Day 4+"][f"excess_over_{kind}"] - table["Day 1"][f"excess_over_{kind}"], abs=0.03)
+    move = out["transitions"]
+    i, j = move["rows"].index("DM"), move["cols"].index("MT")
+    group = [d for d in summer if target[d] and not target[d - timedelta(days=1)]]
+    assert move["expected_rate_calendar"]["heavy"][i][j] == pytest.approx(100 * np.mean([p[d] for d in group]), abs=0.01)
+    assert move["excess_over_calendar"]["heavy"][i][j] == pytest.approx(
+        move["pct"]["heavy"][i][j] - move["expected_rate_calendar"]["heavy"][i][j], abs=0.02)
+    assert len(move["excess_over_calendar_year_ci95"]["heavy"][i][j]) == 2
+
+
+def test_a_ramp_that_is_only_calendar_and_trend_has_no_excess():
+    """The outcome depends on the date and year alone, but long spells favour August and late years."""
+    axis, year, n = summer_arrays()
+    summer, valid = year > 0, np.ones(year.size, bool)
+    chance = np.exp(-(((n - 215) / 25) ** 2)) * (axis.year - 1940) / 90
+    rng = np.random.default_rng(6)
+
+    def rise(build_up, seed):
+        spells_ = spell_days(chain(rng, summer, 0.3 + 0.45 * chance), valid)
+        hit = rng.random(year.size) < chance + build_up * (spells_.day_in >= 4)
+        base = CalendarBaseline(axis, year, summer, 1950, 2013, 200, seed).outcome(hit, valid)
+        return describe_rise(base.group(summer & (spells_.day_in == 1)), base.group(summer & (spells_.day_in >= 4)))
+
+    nothing = [rise(0, seed) for seed in range(60)]
+    mean = {key: np.mean([r[key] for r in nothing]) for key in nothing[0] if not key.endswith("ci95")}
+    assert mean["observed_rise"] > 15
+    assert mean["excess_rise_over_calendar"] > 5  # the calendar alone leaves the trend in
+    assert abs(mean["excess_rise_over_calendar_year"]) < 2
+    covered = sum(r["excess_rise_over_calendar_year_ci95"][0] <= 0 <= r["excess_rise_over_calendar_year_ci95"][1]
+                  for r in nothing)
+    assert covered >= 50
+    real = rise(0.3, 0)
+    assert real["excess_rise_over_calendar_year_ci95"][0] > 10
+
+
+def test_the_calendar_baseline_adds_nothing_uncertain_to_short_records():
+    rows, cal3 = make("2001-06-01", ["MT"] * 5 + ["DM"] * 3, PRCP=[0, 0, 0, 2, 2, 0, 0, 0])
+    out = spells(rows, cal3)
+    table, rise = versus(out)
+    assert table["Day 4+"]["observed_rate"] == 100 and table["Day 4+"]["expected_rate_calendar"] == 25
+    assert table["Day 4+"]["excess_over_calendar_ci95"] is rise["excess_rise_over_calendar_ci95"] is None
+    assert table["Day 6+"] == {k: 0 if k == "n" else None for k in table["Day 6+"]}
+    assert out["persistence"]["inference"] is None
+    assert out["calendar_baseline"]["window_days"] == 7 and out["calendar_baseline"]["years"] == 1
+
 
 def test_short_and_spell_free_records_do_not_fail():
     rows, cal3 = make("2001-01-01", ["DM"] * 1460 + ["MT"])
@@ -436,6 +656,7 @@ def test_unknown_targets_list_the_choices(target, with_file, message):
     {"season": "summer"}, {"min_length": 1}, {"percentile": 100}, {"percentile": 5}, {"outcomes": []},
     {"outcomes": ["prcp"]}, {"baseline": [2002, 2001]}, {"year_start": 2005}, {"heavy_threshold": 0},
     {"year_start": 1990, "year_end": 1991}, {"min_valid_fraction": 2},
+    {"bootstrap_n": 50}, {"permutation_n": 10**6}, {"seed": -1},
 ])
 def test_invalid_options_are_refused(options):
     rows, cal3 = make("2001-06-01", ["MT", "DM"])

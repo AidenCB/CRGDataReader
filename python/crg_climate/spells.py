@@ -18,6 +18,31 @@ Definitions
 A year enters the trends only if at least ``min_valid_fraction`` of its days
 (or of its season's days) have a known target. The tables of outcomes pool every
 observed day in the period, and each outcome uses only days on which it was measured.
+
+Early against late
+------------------
+With ``f`` the frequency of target days, ``s`` the chance that one follows another and
+``k = min_length - 1``, a share ``f * s**k`` of days is expected in long spells. Its change
+between the periods splits exactly into ::
+
+    (f1 - f0) * s0**k                     only the frequency changed
+    f0 * (s1**k - s0**k)                  only the staying power changed
+    (f1 - f0) * (s1**k - s0**k)           interaction: both changing together
+
+95% intervals resample whole years. P-values shuffle the period labels of whole years
+(see :mod:`crg_climate._resample`). As in :mod:`crg_climate.air_mass`, each part is tested
+on the difference that makes it zero, and the interaction on the weaker of the two.
+
+``s`` is not independent of ``f``. If target days become more common and nothing else
+changes, more of them follow another by chance: ``s = f + (1 - f) * r``, with ``r`` the
+day-to-day autocorrelation. A larger ``s`` alone does not show that spells hold on longer.
+
+The seasonal calendar
+---------------------
+Long spells cluster in midsummer and in recent years, when warm nights are common anyway.
+Outcomes by day of a spell and by transition are therefore also compared with the rate
+expected from the calendar, and from the calendar and the year
+(see :mod:`crg_climate._calendar_baseline`).
 """
 
 from __future__ import annotations
@@ -28,6 +53,17 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tu
 
 import numpy as np
 
+from ._calendar_baseline import WINDOW_DAYS, CalendarBaseline, describe_list, describe_matrix, describe_rise
+from ._resample import (
+    MAX_DROPPED,
+    MIN_SUPPORT_YEARS,
+    MIN_YEARS,
+    check_resampling,
+    estimate,
+    inference_method,
+    permutation_p,
+    resample,
+)
 from ._util import SEASON_MONTHS, DailyCalendar, clean_float, find_column, last_complete_season, ordinal
 from .indices import (
     TEMPERATURE_EXTREMES,
@@ -66,6 +102,8 @@ MAX_CLASSES = 20
 WEATHER_CONDITIONS = (*TEMPERATURE_EXTREMES, "heavy", "dry", "wet")
 DEFAULT_OUTCOMES = ("warm_nights", "hot", "heavy")
 SEASONS = ("all", "DJF", "MAM", "JJA", "SON")
+_OUTCOME_NAMES = {"hot": "hot days", "warm_nights": "warm nights", "cold_days": "cold days", "cold": "cold nights",
+                  "heavy": "heavy-rain days", "dry": "dry days", "wet": "wet days"}
 
 #: Smallest measurable daily rain. Trace amounts are recorded as 0 and count as dry.
 WET_DAY_INCHES = 0.01
@@ -439,11 +477,27 @@ def _matrix(rows: Sequence[str], cols: Sequence[str], select: Callable[[int, int
     return out
 
 
-def _by_day(spells: SpellDays, days: np.ndarray, outcomes: Dict[str, _Condition], min_length: int) -> Dict[str, Any]:
+def _day_groups(spells: SpellDays, days: np.ndarray, min_length: int) -> Dict[str, np.ndarray]:
+    """The days of each table row: day 1 to 5, day 6 or later, and the breakout."""
     inside = days & (spells.spell_length >= min_length)
-    out = {f"Day {d}": _cell(inside & (spells.day_in == d), outcomes) for d in range(1, 6)}
-    out["Day 6+"] = _cell(inside & (spells.day_in >= 6), outcomes)
-    out["breakout"] = _cell(days & (spells.prev_spell_length >= max(min_length, 1)), outcomes)
+    return {**{f"Day {d}": inside & (spells.day_in == d) for d in range(1, 6)}, "Day 6+": inside & (spells.day_in >= 6),
+            "breakout": days & (spells.prev_spell_length >= max(min_length, 1))}
+
+
+def _by_day(spells: SpellDays, days: np.ndarray, outcomes: Dict[str, _Condition], min_length: int) -> Dict[str, Any]:
+    return {name: _cell(group, outcomes) for name, group in _day_groups(spells, days, min_length).items()}
+
+
+def _by_day_versus_calendar(spells: SpellDays, days: np.ndarray, baselines: Dict[str, Any],
+                            min_length: int) -> Dict[str, Any]:
+    """The rows of :func:`_by_day`, plus day 4 or later, against the calendar; and the rise from day 1 to 4+."""
+    masks = _day_groups(spells, days, min_length)
+    masks["Day 4+"] = days & (spells.spell_length >= min_length) & (spells.day_in >= 4)
+    out = {}
+    for name, baseline in baselines.items():
+        groups = {label: baseline.group(mask) for label, mask in masks.items()}
+        out[name] = {"days": list(groups), **describe_list(list(groups.values())),
+                     "day_1_to_4plus": describe_rise(groups["Day 1"], groups["Day 4+"])}
     return out
 
 
@@ -531,6 +585,139 @@ def _persistence_section(hit, valid, spells, days, period_year, windows, min_len
     return out
 
 
+def _persistence_inference(hit, valid, spells, days, period_year, usable, windows, min_length, bootstrap_n, permutation_n,
+                           seed) -> Optional[Dict[str, Any]]:
+    """Intervals and p-values for the early-to-late changes in :func:`_persistence_section`.
+
+    Rates pool the days of all years with data in a period, as there. Long-spell days per
+    year average the years that pass the 80% rule, as in ``long_spell_trend``.
+    """
+    if not windows:
+        return None
+    after_target = days & np.r_[False, (hit & valid)[:-1]]
+    long_days = days & (spells.day_in >= min_length)
+    # Per year: days, target days, days after a target day, those that stayed, long-spell days, usable, its long-spell days.
+    columns = [np.bincount(period_year[m], minlength=period_year.max() + 1)
+               for m in (days, days & hit, after_target, after_target & hit, long_days)]
+    in_use = np.isin(np.arange(columns[0].size), usable)
+    table = np.column_stack([*columns, in_use, columns[4] * in_use]).astype(float)
+    early, late = (t[t[:, 0] > 0] for t in (table[a:b + 1] for a, b in (windows["early"], windows["late"])))
+    samples = resample(early, late, bootstrap_n, permutation_n, seed)
+    k = min_length - 1
+
+    def rates(sums: np.ndarray) -> Dict[str, np.ndarray]:
+        n, target, pairs, stayed, long, used, long_used = np.asarray(sums, dtype=float).T
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f, s = target / n, stayed / pairs
+            return {"frequency": 100 * f, "persistence": 100 * s, "long_share": 100 * long / n, "long_days": long_used / used,
+                    "chain": s ** k, "expected": 100 * f * s ** k}
+
+    def parts(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
+        only_f = (b["frequency"] - a["frequency"]) * a["chain"]
+        only_s = a["frequency"] * (b["chain"] - a["chain"])
+        return {"total": b["expected"] - a["expected"], "frequency_only": only_f, "persistence_only": only_s,
+                "interaction": (b["frequency"] - a["frequency"]) * (b["chain"] - a["chain"]),
+                "frequency_minus_persistence": only_f - only_s}
+
+    r0, r1 = rates(early.sum(axis=0)), rates(late.sum(axis=0))
+    split = parts(r0, r1)
+    draws: Dict[str, np.ndarray] = {}
+    p: Dict[str, Optional[float]] = {}
+    if samples:
+        b0, b1 = rates(samples.boot_early), rates(samples.boot_late)
+        n0, n1 = rates(samples.perm_early), rates(samples.perm_late)
+        draws = {**{key: b1[key] - b0[key] for key in b0}, **parts(b0, b1)}
+        p = {key: permutation_p(float(r1[key] - r0[key]), n1[key] - n0[key], samples.exact) for key in r0
+             if np.isfinite(r1[key] - r0[key])}
+        if np.isfinite(split["total"]):
+            p.update(total=p["expected"], frequency_only=p["frequency"] if r0["chain"] else 1.0,
+                     persistence_only=p["chain"] if r0["frequency"] else 1.0,
+                     interaction=max(p["frequency"], p["chain"]))
+
+    # A period needs several separate years with the event behind a rate, or its resamples barely vary.
+    support = {key: {"early": int((early[:, column] > 0).sum()), "late": int((late[:, column] > 0).sum())}
+               for key, column in (("target_days", 1), ("consecutive_target_days", 3), ("long_spell_days", 4))}
+
+    def entry(key: str, change: float, scale: float, needs: str) -> Dict[str, Any]:
+        drawn = draws.get(key)
+        kept = drawn[np.isfinite(drawn)] if drawn is not None and np.isfinite(change) else None
+        enough = kept is not None and kept.size >= (1 - MAX_DROPPED) * bootstrap_n
+        return {**estimate(change, kept, p.get(key), scale),
+                "reliable": enough and min(support[needs].values()) >= MIN_SUPPORT_YEARS}
+
+    changes = {}
+    for name, key, needs in (("frequency_pct", "frequency", "target_days"),
+                             ("persistence_pct", "persistence", "consecutive_target_days"),
+                             ("long_spell_day_pct", "long_share", "long_spell_days"),
+                             ("long_spell_days_per_year", "long_days", "long_spell_days")):
+        a, b = float(r0[key]), float(r1[key])
+        changes[name] = {"early": clean_float(a, 4), "late": clean_float(b, 4),
+                         **entry(key, b - a, np.nanmax([a, b, 0]), needs)}
+    size = np.nanmax([r0["expected"], r1["expected"], 0])
+    changes["expected_long_spell_day_pct"] = {
+        key: entry(key, float(value), size, "consecutive_target_days") for key, value in split.items()}
+
+    cautions = []
+    if samples is None:
+        cautions.append(f"A period has fewer than {MIN_YEARS} years with data, so there is no interval or p-value.")
+    thin = [f"{key.replace('_', ' ')} ({n['early']} early and {n['late']} late years)" for key, n in support.items()
+            if min(n.values()) < MIN_SUPPORT_YEARS]
+    if thin:
+        cautions.append(f"Too few separate years to rely on a change based on {', '.join(thin)}. At least "
+                        f"{MIN_SUPPORT_YEARS} are needed in each period.")
+    return {"years_used": {"early": len(early), "late": len(late)}, "years_with": support, "changes": changes,
+            "inference": inference_method(samples, bootstrap_n, permutation_n, seed), "cautions": cautions}
+
+
+def _summary(name: str, season: str, min_length: int, windows: Optional[Dict[str, Tuple[int, int]]],
+             inference: Optional[Dict[str, Any]], versus_calendar: Dict[str, Any], target: str) -> List[str]:
+    """The main results in plain English."""
+    lines: List[str] = []
+    scope = "days" if season == "all" else f"{season} days"
+
+    def certainty(e: Dict[str, Any]) -> str:
+        if not e["ci95"]:
+            return "no CI"
+        return (f"95% CI {e['ci95'][0]:+.1f} to {e['ci95'][1]:+.1f}"
+                + (f", permutation p = {e['p_value']:.2g}" if e["p_value"] is not None else "")
+                + ("" if e["reliable"] else ", too few years to rely on"))
+
+    if inference:
+        (a0, a1), (b0, b1) = windows["early"], windows["late"]
+        changes = inference["changes"]
+        for key, text, unit in (
+                ("frequency_pct", f"{name}, share of {scope}", "%"),
+                ("persistence_pct", f"Chance that {name} continues the next day", "%"),
+                ("long_spell_days_per_year", f"Days per year at day {min_length} or later of a spell", "")):
+            e = changes[key]
+            if e["change"] is not None:
+                lines.append(f"{text}: {e['early']:.1f}{unit} in {a0}-{a1}, {e['late']:.1f}{unit} in {b0}-{b1}, a change of "
+                             f"{e['change']:+.1f} ({certainty(e)}).")
+        split = changes["expected_long_spell_day_pct"]
+        if split["total"]["change"] is not None:
+            lines.append(
+                f"Expected share of days at day {min_length} or later, {split['total']['change']:+.1f} points: "
+                + ", ".join(f"{split[key]['change']:+.1f} {why} ({certainty(split[key])})" for key, why in (
+                    ("frequency_only", "from frequency alone"), ("persistence_only", "from staying power alone"),
+                    ("interaction", "from both together"))) + ".")
+    for outcome, table in versus_calendar.items():
+        rise = table["day_1_to_4plus"]
+        if outcome == target or not rise:
+            continue
+        first, last = ({key: table[key][table["days"].index(day)] for key in ("observed_rate", "expected_rate_calendar")}
+                       for day in ("Day 1", "Day 4+"))
+        beyond = []
+        for kind, what in (("calendar", "the calendar"), ("calendar_year", "calendar and year")):
+            ci = rise[f"excess_rise_over_{kind}_ci95"]
+            beyond.append(f"{rise[f'excess_rise_over_{kind}']:+.1f} beyond {what} "
+                          + (f"(95% CI {ci[0]:+.1f} to {ci[1]:+.1f})" if ci else "(no CI)"))
+        lines.append(
+            f"{_OUTCOME_NAMES[outcome].capitalize()} in spells of {min_length}+ days: {first['observed_rate']:.0f}% on day 1 "
+            f"(calendar {first['expected_rate_calendar']:.0f}%), {last['observed_rate']:.0f}% on day 4+ (calendar "
+            f"{last['expected_rate_calendar']:.0f}%). Rise {rise['observed_rise']:+.1f} points, {', '.join(beyond)}.")
+    return lines
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -554,6 +741,9 @@ def compute_spells(
     display_units: str = "imperial",
     min_valid_fraction: float = 0.80,
     include_annual_values: bool = False,
+    bootstrap_n: int = 2000,
+    permutation_n: int = 2000,
+    seed: int = 0,
     date_column: str = "DATE",
     calendar: Optional[DailyCalendar] = None,
 ) -> Dict[str, Any]:
@@ -587,6 +777,9 @@ def compute_spells(
         The annual ``heavy`` index uses more than.
     rain_year_start:
         Ignore precipitation before this year.
+    bootstrap_n, permutation_n, seed:
+        Resamples of whole years for the intervals, relabelings of them for the p-values,
+        and the seed that makes both repeatable.
     """
     if season not in SEASONS:
         raise ValueError(f"season must be one of {', '.join(SEASONS)}.")
@@ -597,6 +790,8 @@ def compute_spells(
         raise ValueError("percentile must be at least 50 and below 100. Cold conditions use 100 minus this value.")
     if not 0 <= min_valid_fraction <= 1:
         raise ValueError("min_valid_fraction must be between 0 and 1.")
+    check_resampling(bootstrap_n, permutation_n, seed)
+    bootstrap_n, permutation_n, seed = int(bootstrap_n), int(permutation_n), int(seed)
     fixed = None
     if baseline is not None:
         fixed = (int(baseline[0]), int(baseline[1]))
@@ -715,6 +910,22 @@ def compute_spells(
         notes.append("Temperature cutoffs come from all days of the year, not only the chosen season.")
     if "heavy" in cutoffs:
         notes.append("Heavy rain here means at least the threshold; the annual 'heavy' index means more than it.")
+    calendar_baseline = CalendarBaseline(axis, period_year, days, y0, y1, bootstrap_n, seed)
+    baselines = {name: calendar_baseline.outcome(c.hit, c.valid) for name, c in measured.items()}
+    versus_calendar = {"all_spells": _by_day_versus_calendar(spells, days, baselines, 0),
+                       "within_long_spells": _by_day_versus_calendar(spells, days, baselines, min_length)}
+    inference = _persistence_inference(hit, valid, spells, days, period_year, usable, windows, min_length, bootstrap_n,
+                                       permutation_n, seed)
+    if inference:
+        notes.append("Persistence rises by itself when target days become more common, so the persistence_only part is not "
+                     "evidence that spells hold on longer for their frequency. For that, compare (persistence - frequency) / "
+                     "(100% - frequency) between the periods.")
+        notes.append("In persistence.inference, intervals resample whole years and p-values shuffle the early and late "
+                     "labels of whole years. Both treat years as independent. Do not rely on a change that is not reliable.")
+    capped = {name: b.capped for name, b in baselines.items() if b.capped}
+    if capped:
+        notes.append("expected_rate_calendar_year was capped at 100% on "
+                     + ", ".join(f"{n} days for {name}" for name, n in capped.items()) + ", so it is slightly too low there.")
     if rain_year_start is not None:
         notes.append(f"Precipitation before {rain_year_start} was ignored.")
 
@@ -724,7 +935,9 @@ def compute_spells(
             "target_name": _SSC_NAMES[target][0] if is_air_mass and target in _SSC_NAMES else target,
             "season": season, "period": [y0, y1], "min_length": min_length, "outcomes": list(measured),
             "rain_year_start": rain_year_start, "display_units": display, "min_valid_fraction": min_valid_fraction,
+            "bootstrap_n": bootstrap_n, "permutation_n": permutation_n, "seed": seed,
         },
+        "summary": [],
         "cutoffs": cutoffs,
         "unavailable_outcomes": unavailable,
         "long_spell_trend": long_spell_trend,
@@ -736,10 +949,25 @@ def compute_spells(
             "max_spell_start": (date.fromordinal(axis.ordinal0 + int(starts[longest])).isoformat()
                                 if longest is not None else None),
         },
-        "persistence": _persistence_section(hit, valid, spells, days, period_year, windows, min_length),
+        "persistence": {**_persistence_section(hit, valid, spells, days, period_year, windows, min_length),
+                        "inference": inference},
         "by_day_in_spell": {
             "all_spells": _by_day(spells, days, measured, 0),
             "within_long_spells": _by_day(spells, days, measured, min_length),
+            "versus_calendar": versus_calendar,
+        },
+        "calendar_baseline": {
+            "applies_to": "by_day_in_spell.versus_calendar and transitions. Rates are in percent of days with a measured "
+                          "outcome, and excesses (observed minus expected) in percentage points.",
+            "window_days": WINDOW_DAYS,
+            "expected_rate_calendar": f"p(d): the outcome's rate over all years of {y0}-{y1} on days within {WINDOW_DAYS} "
+                                      "calendar days of d, averaged over the group's days.",
+            "expected_rate_calendar_year": "min(1, p(d) x F(y)), averaged over the group's days. F(y) = outcomes in year y / "
+                                           "sum of p over the same days, within the season. Its own spells raise F(y), so "
+                                           "this excess is conservative.",
+            "intervals": "95%, from resampling whole years with p, F and cutoffs held fixed. None if the days fall in fewer "
+                         f"than {MIN_YEARS} years.",
+            "years": int(calendar_baseline.years.size),
         },
         "by_spell_length_and_day": _by_length_and_day(spells, days, measured),
     }
@@ -760,9 +988,19 @@ def compute_spells(
             notes.append(f"{unclassified} breakout day(s) have no known air mass and are left out of "
                          "breakout_by_next_air_mass.")
         yesterday = np.r_[-1, class_id[:-1]]
+
+        def transition(i: int, j: int) -> np.ndarray:
+            return (period_year > 0) & (yesterday == i) & (class_id == j)
+
         out["transitions"] = {
             "from": "yesterday (rows)", "to": "today (cols)",
-            **_matrix(classes, classes, lambda i, j: (period_year > 0) & (yesterday == i) & (class_id == j), measured),
+            **_matrix(classes, classes, transition, measured),
         }
+        tables = {name: describe_matrix([[b.group(transition(i, j)) for j in range(len(classes))]
+                                         for i in range(len(classes))]) for name, b in baselines.items()}
+        for key in next(iter(tables.values())):
+            out["transitions"][key] = {name: table[key] for name, table in tables.items()}
+    out["summary"] = _summary(out["options"]["target_name"].replace("_", " "), season, min_length, windows, inference,
+                              versus_calendar["within_long_spells"], target)
     out["notes"] = notes
     return out

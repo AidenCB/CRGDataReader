@@ -541,7 +541,8 @@ def _require_daily(st: Dict[str, Any], who: str) -> None:
 
 
 _SPELL_KEYS = ("season", "min_length", "outcomes", "year_start", "year_end", "percentile", "baseline",
-               "heavy_threshold", "rain_year_start", "display_units", "min_valid_fraction", "include_annual_values")
+               "heavy_threshold", "rain_year_start", "display_units", "min_valid_fraction", "include_annual_values",
+               "bootstrap_n", "permutation_n", "seed")
 
 
 @_endpoint
@@ -550,7 +551,8 @@ def api_spells(p: Dict[str, Any]) -> Dict[str, Any]:
     air_mass_text?, air_mass_filename?, season?, min_length?, outcomes?,
     year_start?, year_end?, percentile?, baseline?, heavy_threshold?,
     rain_year_start?, display_units?, min_valid_fraction?,
-    include_annual_values?}``. See :func:`crg_climate.spells.compute_spells`."""
+    include_annual_values?, bootstrap_n?, permutation_n?, seed?}``.
+    See :func:`crg_climate.spells.compute_spells`."""
     st = _station(p)
     _require_daily(st, "Spells need")
     if not p.get("target"):
