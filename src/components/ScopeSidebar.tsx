@@ -8,8 +8,14 @@ const BODY_ID = 'scope-sidebar-body';
 
 export function YearInput({ value, label, onCommit }: { value: number; label: string; onCommit: (v: number) => void }) {
   const [draft, setDraft] = useState(String(value));
+  // Escape blurs before the reset draft renders, so the blur it causes must not commit.
+  const cancelled = useRef(false);
   useEffect(() => setDraft(String(value)), [value]);
   const commit = () => {
+    if (cancelled.current) {
+      cancelled.current = false;
+      return;
+    }
     const n = parseInt(draft, 10);
     if (Number.isFinite(n) && n !== value) onCommit(n);
     // The year in use may be clamped back to `value`; if it changes, the effect above shows it.
@@ -21,11 +27,15 @@ export function YearInput({ value, label, onCommit }: { value: number; label: st
       inputMode="numeric"
       aria-label={label}
       value={draft}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        cancelled.current = false;
+        setDraft(e.target.value);
+      }}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
         if (e.key === 'Escape') {
+          cancelled.current = true;
           setDraft(String(value));
           (e.target as HTMLInputElement).blur();
         }

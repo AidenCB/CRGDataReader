@@ -78,15 +78,15 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      # The unit tests and the two halves of `npm run build`, side by side. All
-      # of them always finish, so one run reports every kind of failure together.
+      # The two halves of `npm run build` side by side, then the unit tests on
+      # their own so they have every core (beside a build they ran out of time).
+      # Every step always runs, so one run reports every kind of failure together.
       - name: Typecheck, unit test and build
         run: |
+          status=0
           npm run typecheck & typecheck=$!
           npx --no-install vite build & build=$!
-          npm run test:web & unit=$!
-          status=0
           wait "$typecheck" || { echo "::error::Typecheck failed"; status=1; }
           wait "$build" || { echo "::error::Vite build failed"; status=1; }
-          wait "$unit" || { echo "::error::Unit tests failed"; status=1; }
+          npm run test:web || { echo "::error::Unit tests failed"; status=1; }
           exit "$status"

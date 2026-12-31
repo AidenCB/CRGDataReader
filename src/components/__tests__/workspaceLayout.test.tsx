@@ -254,6 +254,26 @@ describe('station list', () => {
   });
 });
 
+describe('year inputs', () => {
+  it('commits a typed year on Enter and restores the original on Escape without committing', () => {
+    show();
+    const start = screen.getByRole('spinbutton', { name: 'Start year' }) as HTMLInputElement;
+    expect(start.value).toBe('1980');
+    start.focus();
+    fireEvent.change(start, { target: { value: '1995' } });
+    fireEvent.keyDown(start, { key: 'Escape' });
+    expect(document.activeElement).not.toBe(start);
+    expect(start.value).toBe('1980');
+    expect(state.settings.yearStart).not.toBe(1995);
+
+    start.focus();
+    fireEvent.change(start, { target: { value: '1995' } });
+    fireEvent.keyDown(start, { key: 'Enter' });
+    expect(state.settings.yearStart).toBe(1995);
+    expect(start.value).toBe('1995');
+  });
+});
+
 describe('engine failure', () => {
   const fail = () => {
     status = { phase: 'error', stage: 'runtime', busy: 0, error: 'network down' };

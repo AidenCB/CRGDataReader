@@ -126,6 +126,16 @@ test('desktop: chart above the fold, resizable station panel, charts and grid fo
 });
 
 test('PNG export draws the chart in IBM Plex', async ({ page }, info) => {
+  // Keep each chart SVG the export draws to its canvas, to check what it embeds.
+  await page.addInitScript(() => {
+    const drawn: string[] = [];
+    Object.assign(window, { chartSvgs: drawn });
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      if (this.src.startsWith('data:image/svg+xml')) drawn.push(this.src);
+      return decode.call(this);
+    };
+  });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSamples(page);
   await page.getByRole('tab', { name: 'Climate Trends' }).click();
@@ -155,7 +165,69 @@ test('PNG export draws the chart in IBM Plex', async ({ page }, info) => {
   expect(height / 2).toBeGreaterThan(300);
   // A chart image cannot reach the page's web fonts, so only the embedded faces can change its text.
   expect(plex.equals(system)).toBe(false);
+
+  // The SVG behind the Plex PNG carries all three faces as WOFF2 files ("wOF2" is "d09GMg" in base64).
+  const svgs = await page.evaluate(() => (window as unknown as { chartSvgs: string[] }).chartSvgs);
+  expect(svgs).toHaveLength(1);
+  const svg = decodeURIComponent(svgs[0].slice(svgs[0].indexOf(',') + 1));
+  for (const face of ['"IBM Plex Sans";font-style:normal;font-weight:400', '"IBM Plex Sans";font-style:normal;font-weight:600', '"IBM Plex Mono";font-style:normal;font-weight:400']) {
+    expect(svg).toContain(`@font-face{font-family:${face};src:url(data:font/woff2;base64,d09GMg`);
+  }
+  // Drawn again the same way, that SVG gives the downloaded pixels; without its faces it does not.
+  const diff = await page.evaluate(
+    async ({ png, src, width, height }) => {
+      const pixels = async (url: string) => {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const canvas = Object.assign(document.createElement('canvas'), { width, height });
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(img, 0, 0, width, height);
+        return ctx.getImageData(0, 0, width, height).data;
+      };
+      const changed = (a: Uint8ClampedArray, b: Uint8ClampedArray) => {
+        let n = 0;
+        for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
+        return n;
+      };
+      const exported = await pixels(`data:image/png;base64,${png}`);
+      const unfonted = decodeURIComponent(src.slice(src.indexOf(',') + 1)).replace(/<defs><style type="text\/css">@font-face[^<]*<\/style><\/defs>/, '');
+      return {
+        redrawn: changed(exported, await pixels(src)),
+        withoutFaces: changed(exported, await pixels(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(unfonted)}`)),
+      };
+    },
+    { png: plex.toString('base64'), src: svgs[0], width, height },
+  );
+  expect(diff.redrawn).toBe(0);
+  expect(diff.withoutFaces).toBeGreaterThan(500);
   await info.attach('export', { path: info.outputPath('trend-export.png'), contentType: 'image/png' });
+});
+
+/** The tab's box against the visible part of the tab strip. */
+const tabInStrip = (page: Page, name: string) =>
+  page.getByRole('tab', { name }).evaluate((el) => {
+    const tab = el.getBoundingClientRect();
+    const strip = el.parentElement!.getBoundingClientRect();
+    return { inside: tab.left >= strip.left - 0.5 && tab.right <= strip.right + 0.5, clipped: el.parentElement!.dataset.clipped ?? 'none' };
+  });
+
+test('tabs: the chosen tab stays in view when the window narrows to a phone', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openSamples(page);
+  await page.getByRole('tab', { name: 'Cycles' }).click();
+  await expect(page.getByRole('tab', { name: 'Cycles' })).toHaveAttribute('aria-selected', 'true');
+  // Everything fits on a desktop, so neither edge fades.
+  expect(await tabInStrip(page, 'Cycles')).toEqual({ inside: true, clipped: 'none' });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => tabInStrip(page, 'Cycles')).toEqual({ inside: true, clipped: 'start' });
+  await page.locator('.ws-topbar').screenshot({ path: info.outputPath('mobile-tabs-cycles.png') });
+
+  // Back at the first tab only the far edge, which hides tabs, fades.
+  await page.getByRole('tab', { name: 'Data & Quality' }).click();
+  await expect.poll(() => tabInStrip(page, 'Data & Quality')).toEqual({ inside: true, clipped: 'end' });
+  await page.locator('.ws-topbar').screenshot({ path: info.outputPath('mobile-tabs-quality.png') });
 });
 
 test('mobile: one scope line, scrolling tabs and no sideways overflow', async ({ page }, info) => {

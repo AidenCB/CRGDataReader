@@ -56,13 +56,14 @@ const press = (row: number, init = {}) => fireEvent.pointerDown(gutter(row), { b
 const dragTo = (clientY: number, init = {}) => fireEvent.pointerMove(window, { buttons: 1, clientX: 20, clientY, ...init });
 const release = () => fireEvent.pointerUp(window);
 
-/** Run one animation frame, then let the virtualizer see the new offset. */
-function frame() {
+/** Run one animation frame, then let the virtualizer see the new offset. Takes the grid
+ *  rather than finding it: a role query over a 50,000-row sheet is slow, every frame. */
+function frame(grid: HTMLElement) {
   const due = [...frames.values()];
   frames.clear();
   now += 16;
   act(() => due.forEach((cb) => cb(now)));
-  fireEvent.scroll(screen.getByRole('grid'));
+  fireEvent.scroll(grid);
 }
 
 beforeEach(() => {
@@ -134,7 +135,7 @@ describe('row selection from the gutter', () => {
     press(2);
     dragTo(GRID_BOTTOM + 300);
     expect(highlighted()).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    for (let i = 0; i < 40; i++) frame();
+    for (let i = 0; i < 40; i++) frame(grid);
     expect(grid.scrollTop).toBeGreaterThan(100 * ROW_H);
     expect(screen.queryByRole('checkbox', { name: 'Select row 2' })).toBeNull();
     const last = Math.floor((grid.scrollTop + VISIBLE_ROWS * ROW_H - 1) / ROW_H) + 1;
@@ -144,15 +145,15 @@ describe('row selection from the gutter', () => {
     // Back inside the grid the scrolling stops; above it, it reverses.
     const held = grid.scrollTop;
     dragTo(rowY(5));
-    frame();
+    frame(grid);
     expect(frames.size).toBe(0);
     expect(grid.scrollTop).toBe(held);
     dragTo(GRID_TOP - 50);
-    frame();
+    frame(grid);
     expect(grid.scrollTop).toBeLessThan(held);
     release();
     expect(frames.size).toBe(0);
-  });
+  }, 15_000);
 
   it.each([
     ['the window loses focus', () => fireEvent.blur(window)],
@@ -308,5 +309,31 @@ describe('column options popover', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
     fireEvent(window, new Event('resize'));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('returns focus from inside the popover to its header when a resize closes it', () => {
+    stubResizeObserver();
+    show();
+    open();
+    const header = screen.getAllByRole('columnheader')[1];
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    expect(document.activeElement).toBe(name);
+    fireEvent(window, new Event('resize'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    frame(screen.getByRole('grid')); // focus moves back in the next animation frame
+    expect(document.activeElement).toBe(header);
+  });
+
+  it('leaves focus outside the popover where it is when a resize closes it', () => {
+    stubResizeObserver();
+    show();
+    const outside = document.body.appendChild(document.createElement('button'));
+    open();
+    outside.focus();
+    fireEvent(window, new Event('resize'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    frame(screen.getByRole('grid'));
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
   });
 });

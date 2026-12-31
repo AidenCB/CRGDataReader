@@ -363,8 +363,22 @@ details.plain-details[open] > summary::before { content: "▾"; }
 }
 .ws-brand-name { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; white-space: nowrap; }
 .ws-nav { flex: 1; min-width: 0; align-self: stretch; display: flex; }
-.ws-tabs { position: relative; display: flex; align-items: stretch; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.ws-tabs {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  /* Swipes settle on tab boundaries; the padding keeps a tab clear of the 16px edge fade. */
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 16px;
+}
 .ws-tabs::-webkit-scrollbar { display: none; }
+/* Fade only an edge that hides more tabs (set from WorkspaceHeader). */
+.ws-tabs[data-clipped="start"] { mask-image: linear-gradient(to right, transparent, #000 16px); }
+.ws-tabs[data-clipped="end"] { mask-image: linear-gradient(to left, transparent, #000 16px); }
+.ws-tabs[data-clipped="both"] { mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
 .ws-tab {
   background: transparent;
   border: none;
@@ -377,6 +391,7 @@ details.plain-details[open] > summary::before { content: "▾"; }
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  scroll-snap-align: start;
 }
 .ws-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
 .ws-tab[aria-selected="true"] { color: #fff; border-bottom-color: #fff; }
@@ -1120,7 +1135,6 @@ input[aria-invalid="true"] { border-color: var(--error); }
   .ws-canvas { padding: 14px 12px 24px; }
   .ws-topbar { gap: 10px; padding: 0 8px 0 12px; }
   .ws-brand-name { font-size: 13px; }
-  .ws-tabs { mask-image: linear-gradient(to right, transparent, #000 10px, #000 calc(100% - 14px), transparent); }
   .ws-tab { padding: 0 9px; }
   .station-name-group { flex-wrap: wrap; row-gap: 0; }
   .sheet-search { width: 150px; }

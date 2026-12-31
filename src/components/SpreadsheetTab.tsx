@@ -424,11 +424,13 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
 
   // The popover is placed from its header's position when it opened. Close it when
   // the grid moves under it: a window resize, or the station panel resized or collapsed.
+  // Focus inside it goes back to its header; focus elsewhere, such as on the panel's
+  // resize handle, stays where it is.
   const popoverOpen = popover !== null;
   useEffect(() => {
     const grid = scrollRef.current;
     if (!popoverOpen || !grid) return undefined;
-    const close = () => closePopover(false);
+    const close = () => closePopover(document.activeElement?.closest('.col-popover') != null);
     let size = `${grid.offsetWidth}x${grid.offsetHeight}`;
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       const next = `${grid.offsetWidth}x${grid.offsetHeight}`;
