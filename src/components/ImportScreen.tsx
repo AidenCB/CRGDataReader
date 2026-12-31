@@ -650,7 +650,13 @@ export function ImportScreen() {
       </details>
 
       <footer className="import-colophon">
-        <p>Created by Aiden Cabrera for the Ramapo Climate Research Group.</p>
+        <p>
+          Created by Aiden Cabrera for the Ramapo Climate Research Group.
+          <span aria-hidden="true"> · </span>
+          <a href="https://github.com/AidenCB/CRGDataReader" target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </p>
       </footer>
     </div>
   );

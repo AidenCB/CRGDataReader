@@ -280,6 +280,17 @@ details.plain-details[open] > summary::before { content: "▾"; }
   color: var(--muted);
 }
 .import-colophon p { margin: 0; }
+.import-colophon a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+.import-colophon a:hover {
+  color: var(--accent-hover);
+  text-decoration-thickness: 1.5px;
+}
 
 .notice-error {
   border: 1px solid var(--error-line);
