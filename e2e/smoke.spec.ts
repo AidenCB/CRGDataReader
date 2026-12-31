@@ -17,7 +17,15 @@ test('end-to-end workbench flow: Import -> Quality -> Spreadsheet -> Trends -> C
   // Load the built-in Tri-State sample stations (boots Pyodide + parses via crg_climate).
   await page.getByRole('button', { name: 'Load sample stations' }).click();
   await expect(openBtn).toBeEnabled({ timeout: 90_000 });
+  await expect(page.getByText('Loaded stations (3)')).toBeVisible();
+  for (const name of ['Philadelphia', 'LaGuardia', 'Newark']) {
+    await expect(page.locator('.station-row', { hasText: name })).toContainText('daily · 1940–2026');
+  }
   await openBtn.click();
+
+  // The station list includes partial 2026, but the workspace starts with full calendar years.
+  await expect(page.getByLabel('Start year', { exact: true })).toHaveValue('1940');
+  await expect(page.getByLabel('End year', { exact: true })).toHaveValue('2025');
 
   // 1. Data & Quality tab renders station coverage & homogeneity plot.
   await expect(page.getByRole('tab', { name: 'Data & Quality' })).toHaveAttribute('aria-selected', 'true');

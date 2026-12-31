@@ -4,18 +4,18 @@ Climate station data reader and analysis app by Aiden Cabrera for the Ramapo Cli
 
 **Live app:** <https://aidencb.github.io/CRGDataReader/>
 
-Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. Built-in Tri-State sample data is included if you want to try it without uploading files.
+Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. To try it without uploading files, choose **Load sample stations**: real NOAA GHCN-Daily records for Philadelphia, LaGuardia and Newark airports ([details](#sample-stations)).
 
 <p>
-  <img src="docs/screenshots/trends-workspace.png" alt="DataReader Web Climate Trends workspace showing Philadelphia Hot Days from 1940 to 2024 with annual counts, linear trend, 9-year Gaussian smooth, statistical telemetry ledger, and station sidebar with a homogeneity warning flag on Newark" width="1440" height="900" />
+  <img src="docs/screenshots/trends-workspace.png" alt="LaGuardia Airport, 1940–2026. Annual counts of days above 89.0°F with a rising linear trend and a 9-year Gaussian smooth. The station list flags a possible shift at Newark." width="1440" height="900" />
   <br />
-  <em>Climate Trends: single-station Hot Days analysis (1940–2024) with autocorrelation-adjusted linear and Mann-Kendall telemetry and station homogeneity flags.</em>
+  <em>LaGuardia’s annual hot day count rose by an estimated 1.1 days per decade over 1940–2026 (n = 87). Both tests found a significant trend after accounting for autocorrelation (linear p = 0.004, Mann-Kendall p = 0.01).</em>
 </p>
 
 <p>
-  <img src="docs/screenshots/cycles-wavelet.png" alt="DataReader Web Cycles workspace showing a Maximum Entropy Spectral Analysis power spectrum with 95% AR(1) red-noise threshold above a Morlet Continuous Wavelet Transform scalogram with Viridis power scale, 95% significance contours, cone of influence, and global wavelet power" width="1440" height="1243" />
+  <img src="docs/screenshots/cycles-wavelet.png" alt="Detrended LaGuardia Hot Days, 1940–2026. The MESA spectrum peaks near 3.4 years below the 95% red-noise threshold. A Morlet wavelet scalogram shows a localized patch of high power near 2010." width="1440" height="1243" />
   <br />
-  <em>Cycles: Maximum Entropy Spectral Analysis (MESA) and Morlet wavelet scalogram with 95% red-noise contours, cone of influence, and global wavelet power.</em>
+  <em>No spectral peak clears the 95% red-noise threshold over the full record. The wavelet analysis shows significant power at periods of 2.2–3.1 years, mainly during 2002–2013.</em>
 </p>
 
 ## What it does
@@ -48,6 +48,20 @@ Monthly files are combined into annual or seasonal values for any numeric column
 ```bash
 python3 scripts/fetch_ghcnd.py USW00094728 USW00014732 --start 1980 --end 2010 -o stations.csv
 ```
+
+## Sample stations
+
+The built-in samples contain NOAA daily summaries through December 27, 2026 (°F and inches). The gzipped CSVs in `public/samples/` preserve NOAA's values and gaps.
+
+| Station | GHCN-Daily ID | Dates |
+|---|---|---|
+| Philadelphia International Airport | `USW00013739` | 1940-07-01 to 2026-12-27, with no data from 1945-06-23 to 1945-11-30 |
+| LaGuardia Airport | `USW00014732` | 1940-01-01 to 2026-12-27 |
+| Newark Liberty International Airport | `USW00014734` | 1940-01-01 to 2026-12-27 |
+
+Each station has all 365 days of 2025 and 361 of 365 days of 2026 (98.9%). The workspace defaults to **1940–2025** because 2026 ends before December 31. To reproduce the screenshots, select **LaGuardia**, set **End year** to **2026**, and open **Climate Trends**. All 87 years pass the 80% coverage rule for Hot Days. A hot day has a daily high above 89.0°F, the 95th percentile for 1940–2026.
+
+Source: NOAA National Centers for Environmental Information, [Global Historical Climatology Network - Daily](https://www.ncei.noaa.gov/products/land-based-station/global-historical-climatology-network-daily) (public domain). The values are not homogenized, so station moves and instrument changes remain in them.
 
 ## Use from AI agents (MCP)
 

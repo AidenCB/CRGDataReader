@@ -5,9 +5,11 @@ import { ImportScreen } from '../ImportScreen';
 import { INITIAL_STATE, reducer, StoreProvider } from '../../state/store';
 import { adoptParsed, discardPreview, parseText } from '../../state/stations';
 import { readWorkbook } from '../../lib/workbook';
+import { loadSampleFiles } from '../../state/sampleData';
 import { climate } from '../../worker/climateClient';
 
 vi.mock('../../lib/workbook', async (load) => ({ ...await load<typeof import('../../lib/workbook')>(), readWorkbook: vi.fn() }));
+vi.mock('../../state/sampleData', () => ({ loadSampleFiles: vi.fn() }));
 vi.mock('../../state/stations', () => ({
   parseText: vi.fn(async (_text: string, filename: string) => ({ filename, stations: [], warnings: [] })),
   adoptParsed: vi.fn(async () => ({ stations: [], sheets: {} })),
@@ -126,5 +128,38 @@ describe('importing Excel workbooks', () => {
       expect(screen.getAllByRole('button', { name: 'Add station' })).toHaveLength(1);
       expect(adoptParsed).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('loading the sample stations', () => {
+  const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Load sample stations' });
+
+  it('shows a loading status, then imports every downloaded file', async () => {
+    let finish!: (files: { fileName: string; text: string }[]) => void;
+    vi.mocked(loadSampleFiles).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    render(<Screen />);
+    fireEvent.click(button());
+    expect((await screen.findByText(/Loading sample stations…/)).closest('[role="status"]')).toBeTruthy();
+    expect(button().disabled).toBe(true);
+    expect(parseText).not.toHaveBeenCalled();
+
+    finish([{ fileName: 'Philadelphia.csv', text: daily }, { fileName: 'Newark.csv', text: daily }]);
+    await waitFor(() => expect(adoptParsed).toHaveBeenCalled());
+    expect(parsedNames()).toEqual(['Philadelphia.csv', 'Newark.csv']);
+    await waitFor(() => expect(screen.queryByText(/Loading sample stations…/)).toBeNull());
+  });
+
+  it('reports a failed download and lets the user try again', async () => {
+    vi.mocked(loadSampleFiles).mockRejectedValueOnce(new Error('the Newark sample: the download failed (HTTP 404).'));
+    render(<Screen />);
+    fireEvent.click(button());
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not read the Newark sample: the download failed (HTTP 404).');
+    expect(adoptParsed).not.toHaveBeenCalled();
+    expect(button().disabled).toBe(false);
+
+    vi.mocked(loadSampleFiles).mockResolvedValueOnce([{ fileName: 'Newark.csv', text: daily }]);
+    fireEvent.click(button());
+    await waitFor(() => expect(parsedNames()).toEqual(['Newark.csv']));
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

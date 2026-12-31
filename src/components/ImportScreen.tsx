@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { defaultSheetChoice, describeSheet, readWorkbook, type SheetSummary } from '../lib/workbook';
-import { generateSampleFiles } from '../state/sampleData';
+import { loadSampleFiles } from '../state/sampleData';
 import { adoptParsed, commitPreview, discardPreview, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
 import { stationMetaText, useStore } from '../state/store';
 import type { ParseResult, PyStation } from '../types';
@@ -324,12 +324,14 @@ export function ImportScreen() {
     setErrors([]);
     setWorking('Loading sample stations…');
     try {
-      const files = generateSampleFiles();
+      const files = await loadSampleFiles();
       const { parsed, errs } = await parseAll(
         files.map((f) => ({ name: f.fileName, text: f.text })),
         { format_mode: 'auto', delimiter: 'auto', date_order: 'mdy' },
       );
       setErrors([...errs, ...(await adopt(parsed))]);
+    } catch (e) {
+      setErrors([e instanceof Error ? e.message : String(e)]);
     } finally {
       setWorking(null);
     }
