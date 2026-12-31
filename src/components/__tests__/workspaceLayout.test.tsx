@@ -24,6 +24,15 @@ function daily(id: string, name = id, years: [number, number] | null = [1980, 20
   };
 }
 
+function monthly(id: string, name = id): PyStation {
+  return {
+    id, name, stationCode: id, kind: 'noaa_monthly', dateColumn: 'DATE', primaryColumn: 'TAVG',
+    dateRange: { start: '1980-01', end: '2020-12', years: [1980, 2020], count: 2 },
+    columns: [{ name: 'DATE', kind: 'date', unit: null }, { name: 'TAVG', kind: 'temperature', unit: '°F' }],
+    sourceUnits: { system: 'imperial' }, rows: [{ DATE: '1980-01', TAVG: 31 }], repairs: [], cleanups: {}, warnings: [],
+  };
+}
+
 let state: AppState;
 
 function Harness({ initial }: { initial: AppState }) {
@@ -251,6 +260,36 @@ describe('station list', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Climate Trends' }));
     expect(state.settings.selected).toBe('all');
     expect(screen.getByRole('button', { name: /^Compare All/ }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('places CompareGroupSelect inside ScopeSidebar when multiple groups are comparable and never duplicates it in the canvas', () => {
+    show([daily('D1'), daily('D2'), monthly('M1'), monthly('M2')], { tab: 'trends' });
+    expect(screen.queryByRole('combobox', { name: 'Compare' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Compare All/ }));
+    const sidebar = document.getElementById('scope-sidebar')!;
+    const compareSelects = screen.getAllByRole('combobox', { name: 'Compare' });
+    expect(compareSelects).toHaveLength(1);
+    expect(sidebar.contains(compareSelects[0])).toBe(true);
+
+    fireEvent.change(compareSelects[0], { target: { value: 'monthly' } });
+    expect(state.settings.compareGroup).toBe('monthly');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cycles' }));
+    expect(screen.getAllByRole('combobox', { name: 'Compare' })).toHaveLength(1);
+    expect((screen.getByRole('combobox', { name: 'Compare' }) as HTMLSelectElement).value).toBe('monthly');
+  });
+
+  it('shows a quiet note on Spreadsheet explaining full source records while keeping Period and Units visible', () => {
+    show();
+    expect(screen.queryByText('Spreadsheet always shows full records in source units.')).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Spreadsheet' }));
+    const sidebar = document.getElementById('scope-sidebar')!;
+    expect(within(sidebar).getByText('Spreadsheet always shows full records in source units.')).toBeTruthy();
+    expect(within(sidebar).getByRole('spinbutton', { name: 'Start year' })).toBeTruthy();
+    expect(within(sidebar).getByRole('spinbutton', { name: 'End year' })).toBeTruthy();
+    expect(within(sidebar).getByRole('group', { name: 'Display units' })).toBeTruthy();
   });
 });
 

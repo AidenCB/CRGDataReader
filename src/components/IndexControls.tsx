@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { EN_DASH, EXTREME_ORDER, EXTREMES, isExtreme, ordinalSuffix, precipUnit, tempUnit, tidy } from '../lib/format';
 import { AGGREGATIONS, displayUnit, hasVariable, indexColumns, isDegreeDays, seriesColumns, thresholdDisplay } from '../state/indices';
 import {
-  comparableGroups, useScope, useStore, type CustomIndexSettings, type ExtremeSettings, type Settings, type TempThreshold,
+  useScope, useStore, type CustomIndexSettings, type ExtremeSettings, type Settings, type TempThreshold,
 } from '../state/store';
-import type { BuiltInIndex, CustomAggregation, ExtremeType, Season, StationGroup } from '../types';
+import type { BuiltInIndex, CustomAggregation, ExtremeType, Season } from '../types';
 
 function NumberCommit({ value, onCommit, min, max, label, integer = false }: {
   value: number; onCommit: (v: number) => void; min?: number; max?: number; label: string; integer?: boolean;
@@ -172,14 +172,14 @@ export function SeriesControls({ group, column, season = true }: { group: 'month
 }
 
 /** "Export ANCLIM (.txt)" with its missing-year choice, which Trends and Cycles share. */
-export function AnclimExport({ disabled, onExport, small = false }: {
-  disabled: boolean; onExport: (fillMissing: boolean) => void; small?: boolean;
+export function AnclimExport({ disabled, onExport }: {
+  disabled: boolean; onExport: (fillMissing: boolean) => void;
 }) {
   const { state, dispatch } = useStore();
   const fill = state.settings.anclimMissing;
   return (
     <span className="anclim-export">
-      <button type="button" className={small ? 'btn-outline sm' : 'btn-outline'} disabled={disabled} onClick={() => onExport(fill)}
+      <button type="button" className="btn-outline" disabled={disabled} onClick={() => onExport(fill)}
         title="Headerless Year Value lines for ANCLIM">
         Export ANCLIM (.txt)
       </button>
@@ -189,24 +189,6 @@ export function AnclimExport({ disabled, onExport, small = false }: {
         Missing years as −999.9
       </label>
     </span>
-  );
-}
-
-const GROUP_LABEL: Record<StationGroup, string> = { daily: 'Daily files', monthly: 'Monthly files', annual: 'Annual files' };
-
-/** Compare All works within one kind of file; this picks which, when there is a choice. */
-export function CompareGroupSelect() {
-  const { state, dispatch } = useStore();
-  const { group } = useScope();
-  const groups = comparableGroups(state.stations);
-  if (groups.length < 2) return null;
-  return (
-    <label className="thresh-inline compare-group">
-      <span className="thresh-label">Compare</span>
-      <select value={group} onChange={(e) => dispatch({ type: 'settings', patch: { compareGroup: e.target.value as StationGroup } })}>
-        {groups.map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}
-      </select>
-    </label>
   );
 }
 

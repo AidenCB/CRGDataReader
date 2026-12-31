@@ -1,14 +1,16 @@
 import { useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
-import { axis, axisTitle, baseLayout, C, CHART_HEIGHT, SERIES_COLORS, yHeader } from '../lib/chartTheme';
+import { chartTheme, C, CHART_HEIGHT } from '../lib/chartTheme';
 import { anclimText, downloadText, yearValueText } from '../lib/download';
 import { INDEX_ORDER, isExtreme, safeFileName } from '../lib/format';
 import { revisions } from '../state/quality';
 import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis, type AnalysisRequest } from '../state/useAnalysis';
+import { seriesStyle, stationStyle, stroke, useChartStyle, type ChartStyle, type SeriesStyle } from '../state/chartStyle';
 import type { AnyIndexType, CycleSeries, CyclesResult, IndexType, MesaResult, WaveletResult } from '../types';
+import { ChartPlate } from './ChartPlate';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
-import { AnclimExport, CompareGroupSelect, CustomIndexBuilder, SeriesControls } from './IndexControls';
+import { AnclimExport, CustomIndexBuilder, SeriesControls } from './IndexControls';
 import { customIssue, extremeFileTag, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable, seriesColumn } from '../state/indices';
 
 const MIN_P = 2;
@@ -69,11 +71,20 @@ function cwtLead(w: WaveletResult): string {
   return `Significant power (95%) at ${periods} periods, mainly ${y0}–${y1}, inside the cone of influence.`;
 }
 
-function periodAxis(over: Record<string, unknown> = {}) {
-  return axis({ type: 'log', range: LOG_RANGE, tickvals: PERIOD_TICKS, ticktext: PERIOD_TICKS.map(String), ...over });
+function periodAxis(axisFn: ReturnType<typeof chartTheme>['axis'], over: Record<string, unknown> = {}) {
+  return axisFn({ type: 'log', range: LOG_RANGE, tickvals: PERIOD_TICKS, ticktext: PERIOD_TICKS.map(String), ...over });
 }
 
-function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boolean, faintSig = false): PlotData[] {
+function mesaTraces(
+  m: MesaResult,
+  curve: SeriesStyle,
+  sig: SeriesStyle,
+  name: string,
+  showPeaks: boolean,
+  scale = 1,
+  color = curve.color,
+): PlotData[] {
+  const sigColor = sig.controls === 'stroke' ? color : sig.color;
   const traces: PlotData[] = [
     {
       type: 'scatter',
@@ -82,7 +93,7 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
       legendgroup: name,
       x: m.periods,
       y: m.power,
-      line: { color, width: 2.2 },
+      ...stroke(curve, color),
       hovertemplate: `%{x:.1f} yr: %{y:.3g}<extra>${name}</extra>`,
     },
     {
@@ -93,8 +104,7 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
       showlegend: false,
       x: m.periods,
       y: m.signif95,
-      line: { color: faintSig ? color : C.red, width: 1.6, dash: 'dash' },
-      opacity: faintSig ? 0.55 : 1,
+      ...stroke(sig, sigColor),
       hovertemplate: `%{x:.1f} yr: %{y:.3g}<extra>95% AR(1)</extra>`,
     },
   ];
@@ -108,7 +118,8 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
       y: pk.map((p) => p.power),
       text: pk.map((p) => (p.significant ? fmtPeriod(p.period) : '')),
       textposition: 'top center',
-      textfont: { size: 12.5, weight: 600, color: C.ink },
+      textfont: { size: 12.5 * scale, weight: 600, color: C.ink },
+      opacity: curve.opacity,
       marker: {
         symbol: 'square',
         size: 8,
@@ -122,17 +133,18 @@ function mesaTraces(m: MesaResult, color: string, name: string, showPeaks: boole
   return traces;
 }
 
-function mesaLayout(spectra: MesaResult[], showLegend: boolean) {
+function mesaLayout(spectra: MesaResult[], showLegend: boolean, style: ChartStyle) {
+  const { axis, axisTitle, baseLayout, yHeader, scale } = chartTheme(style);
   const inRange = (m: MesaResult, ys: number[]) => ys.filter((_, i) => m.periods[i] >= MIN_P && m.periods[i] <= MAX_P);
   const maxY = Math.max(1e-12, ...spectra.flatMap((m) => [...inRange(m, m.power), ...inRange(m, m.signif95)]));
   const header = yHeader('Spectral power');
   return baseLayout({
     hovermode: 'closest',
     showlegend: showLegend,
-    legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 } },
+    legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 * scale } },
     margin: { l: 64, r: 16, t: header.topMargin, b: 48 },
     annotations: [header.annotation],
-    xaxis: periodAxis({ title: axisTitle('Period (years)') }),
+    xaxis: periodAxis(axis, { title: axisTitle('Period (years)') }),
     // Headroom keeps the peak labels below the heading.
     yaxis: axis({ range: [0, maxY * 1.16] }),
   });
@@ -150,7 +162,7 @@ function MesaSettings() {
   const mode = c.arOrder !== null ? 'manual' : c.criterion;
   const set = (patch: Partial<typeof c>) => dispatch({ type: 'settings', patch: { cycles: { ...c, ...patch } } });
   return (
-    <details className="plain-details">
+    <details className="plain-details mesa-settings">
       <summary>Settings</summary>
       <div className="settings-row">
         <label>
@@ -225,17 +237,32 @@ interface SeriesExport {
 
 function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; exportSeries: SeriesExport | null } {
   const ctx = useCtx();
+  const style = useChartStyle();
   const mesaRef = useRef<PlotHandle>(null);
   const cwtRef = useRef<PlotHandle>(null);
   const res = useAnalysis<CyclesResult>(cyclesRequest(st, it, { wavelet: true }, ctx));
   const r = res.stale ? null : res.data;
   const series = ctx.s.cycles.series;
 
-  const mesaChart = useMemo(() => (r?.mesa ? { data: mesaTraces(r.mesa, C.maroon, 'MESA power', true), layout: mesaLayout([r.mesa], false) } : null), [r]);
+  const mesaChart = useMemo(() => {
+    if (!r?.mesa) return null;
+    const { scale } = chartTheme(style);
+    const curve = seriesStyle(style, 'mesaCurve', 'MESA power');
+    const sig = seriesStyle(style, 'mesaSig', '95% AR(1) level');
+    return {
+      data: mesaTraces(r.mesa, curve, sig, 'MESA power', true, scale),
+      layout: mesaLayout([r.mesa], false, style),
+      series: [curve, sig],
+    };
+  }, [r, style]);
 
   const cwtChart = useMemo(() => {
     const w = r?.wavelet;
     if (!w) return null;
+    const { axis, axisTitle, baseLayout, yHeader, scale } = chartTheme(style);
+    const contour = seriesStyle(style, 'contour', '95% contour');
+    const globalPower = seriesStyle(style, 'globalPower', 'Global power');
+    const globalSig = seriesStyle(style, 'globalSig', 'Global 95% level');
     const ys = w.periods;
     const coiTop = MAX_P * 1.02;
     const coi = w.coi.map((c) => Math.min(Math.max(c, MIN_P * 0.98), coiTop));
@@ -245,9 +272,17 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         x: w.years,
         y: ys,
         z: w.power,
-        colorscale: 'Viridis',
+        colorscale: style.waveletColorscale,
         zsmooth: 'best',
-        colorbar: { title: { text: 'Power', side: 'top', font: { size: 12.5, weight: 600, color: C.ink } }, thickness: 12, len: 1, x: 0.735, xpad: 4, tickfont: { size: 12, color: C.tick }, outlinewidth: 0 },
+        colorbar: {
+          title: { text: 'Power', side: 'top', font: { size: 12.5 * scale, weight: 600, color: C.ink } },
+          thickness: 12,
+          len: 1,
+          x: 0.735,
+          xpad: 4,
+          tickfont: { size: 12 * scale, color: C.tick },
+          outlinewidth: 0,
+        },
         hovertemplate: '%{x} · %{y:.1f} yr<br>power %{z:.2f}<extra></extra>',
       },
       {
@@ -256,7 +291,8 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         y: ys,
         z: w.sig95,
         contours: { start: 1, end: 1, size: 1, coloring: 'none' },
-        line: { color: '#FFFFFF', width: 1.8, dash: 'dash' },
+        line: { color: contour.color, width: contour.width, dash: contour.dash },
+        opacity: contour.opacity,
         showscale: false,
         hoverinfo: 'skip',
         name: '95% significance',
@@ -288,7 +324,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         y: ys,
         xaxis: 'x2',
         yaxis: 'y',
-        line: { color: C.maroon, width: 2.2 },
+        ...stroke(globalPower),
         hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>Global power</extra>',
       },
       {
@@ -299,7 +335,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         y: ys,
         xaxis: 'x2',
         yaxis: 'y',
-        line: { color: C.red, width: 1.6, dash: 'dash' },
+        ...stroke(globalSig),
         hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>95% threshold</extra>',
       },
     ];
@@ -310,10 +346,10 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
       annotations: [header.annotation],
       xaxis: axis({ domain: [0, 0.7], range: [w.years[0] - 0.5, w.years[w.years.length - 1] + 0.5], showgrid: false, title: axisTitle('Year') }),
       xaxis2: axis({ domain: [0.82, 1], anchor: 'y', title: axisTitle('Global power'), rangemode: 'tozero', nticks: 4 }),
-      yaxis: periodAxis({ showgrid: false }),
+      yaxis: periodAxis(axis, { showgrid: false }),
     });
-    return { data, layout };
-  }, [r]);
+    return { data, layout, series: [contour, globalPower, globalSig] };
+  }, [r, style]);
 
   const where = `at ${st.name}`;
   const { column, aggregation, season } = ctx.s.customIndex;
@@ -345,25 +381,26 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
       </div>
     );
   } else {
+    const arMode = r.mesa ? (r.mesa.order_selection.chosen_by === 'user' ? 'manual' : r.mesa.order_selection.chosen_by.toUpperCase()) : '';
     body = (
       <>
         <div className="sec-head">
           <h2 className="sec-title">Power spectrum (MESA)</h2>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <MesaSettings />
-            <button type="button" className="btn-outline sm" disabled={!mesaChart} onClick={() => void mesaRef.current?.downloadPng(`${fileBase}_mesa`)}>
-              Download PNG
-            </button>
-          </div>
+          <MesaSettings />
         </div>
         {r.mesa && mesaChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
-            <div className="chart-slot">
+            <ChartPlate
+              left={<span className="sec-note">AR order {r.mesa.ar_order} ({arMode}) · 2–32 yr log period</span>}
+              series={mesaChart.series}
+              plotRef={mesaRef}
+              disabled={res.stale}
+              filename={`${fileBase}_mesa`}
+            >
               <PlotlyChart ref={mesaRef} data={mesaChart.data} layout={mesaChart.layout} height={CHART_HEIGHT.mesa} ariaLabel={`MESA power spectrum ${where}`} />
-            </div>
+            </ChartPlate>
             <div className="inline-legend">
-              Dashed line = 95% AR(1) red-noise significance · Filled squares = peaks above it · Log period axis (2–32 yr) · AR order {r.mesa.ar_order} (
-              {r.mesa.order_selection.chosen_by === 'user' ? 'manual' : r.mesa.order_selection.chosen_by.toUpperCase()})
+              Dashed line = 95% AR(1) red-noise significance · Filled squares = peaks above it · Log period axis (2–32 yr) · AR order {r.mesa.ar_order} ({arMode})
             </div>
             <p className="stat-lead">{mesaLead(r.mesa, series, where)}</p>
             {interp.length > 0 && <p className="stat-cite">Missing years filled by linear interpolation: {interp.join(', ')}.</p>}
@@ -376,17 +413,21 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
 
         <div className="sec-head">
           <h2 className="sec-title">Wavelet scalogram (Morlet CWT)</h2>
-          <button type="button" className="btn-outline sm" disabled={!cwtChart} onClick={() => void cwtRef.current?.downloadPng(`${fileBase}_wavelet`)}>
-            Download PNG
-          </button>
         </div>
         {r.wavelet && cwtChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
-            <div className="chart-slot" style={{ marginBottom: 4 }}>
+            <ChartPlate
+              left={<span className="sec-note">2–32 yr log period · cone of influence shaded</span>}
+              series={cwtChart.series}
+              wavelet
+              plotRef={cwtRef}
+              disabled={res.stale}
+              filename={`${fileBase}_wavelet`}
+            >
               <PlotlyChart ref={cwtRef} data={cwtChart.data} layout={cwtChart.layout} height={CHART_HEIGHT.wavelet} ariaLabel={`Morlet wavelet power ${where}`} />
-            </div>
+            </ChartPlate>
             <div className="inline-legend">
-              Viridis power scale · White dashed contour = 95% red-noise significance · Darkened edges = cone of influence · Red dashed line in Global power =
+              {style.waveletColorscale} power scale · Dashed contour = 95% red-noise significance · Darkened edges = cone of influence · Dashed line in Global power =
               95% threshold
             </div>
             <p className="stat-lead">{cwtLead(r.wavelet)}</p>
@@ -398,7 +439,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
           <summary>How to read a scalogram</summary>
           <div className="details-body">
             <p>Time runs left to right and cycle length (period) bottom to top, on the same 2–32 yr log scale as the spectrum above. Bright colours mark years when a cycle of that length was strong.</p>
-            <p>Areas inside the white dashed contours exceed the 95% red-noise (AR(1)) level. The darkened cone of influence marks edge zones where the series ends distort long-period estimates; treat features there with caution.</p>
+            <p>Areas inside the dashed contours exceed the 95% red-noise (AR(1)) level. The darkened cone of influence marks edge zones where the series ends distort long-period estimates; treat features there with caution.</p>
             <p>The Global power panel averages the scalogram over time, which is comparable to the MESA spectrum.</p>
           </div>
         </details>
@@ -409,31 +450,48 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   return { body, exportSeries };
 }
 
-/** Single-station view; the shared controls row receives its export action. */
-function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexType; children: (exportSeries: SeriesExport | null) => ReactNode }) {
+/** Single-station view with series data exports in the bottom action footer. */
+function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexType; children: ReactNode }) {
   const { body, exportSeries } = useSingleCycles(st, it);
   return (
     <>
-      {children(exportSeries)}
+      {children}
       {body}
+      <div className="action-footer">
+        <div className="btn-group">
+          <button type="button" className="btn-outline" disabled={!exportSeries} onClick={() => exportSeries?.txt()}>
+            Export series (.txt)
+          </button>
+          <AnclimExport disabled={!exportSeries} onExport={(fill) => exportSeries?.anclim(fill)} />
+        </div>
+      </div>
     </>
   );
 }
 
 function CompareCycles({ it }: { it: AnyIndexType }) {
   const ctx = useCtx();
+  const style = useChartStyle();
   const ref = useRef<PlotHandle>(null);
   const members = ctx.scope.members;
   const requests = members.map((st) => cyclesRequest(st, it, { wavelet: false }, ctx));
   const results = useAnalyses<CyclesResult>(requests);
-  const ready = results.map((r, i) => ({ st: members[i], r: r.stale ? null : r.data, error: r.error })).filter((x) => x.r?.mesa);
+  const ready = results.map((r, i) => ({ st: members[i], index: i, r: r.stale ? null : r.data, error: r.error })).filter((x) => x.r?.mesa);
   const failed = results.map((r, i) => ({ st: members[i], msg: r.error ?? (r.stale ? undefined : r.data?.errors.mesa) })).filter((x) => x.msg);
 
   const chart = useMemo(() => {
     if (!ready.length) return null;
-    const data = ready.flatMap((x, i) => mesaTraces(x.r!.mesa!, SERIES_COLORS[i % SERIES_COLORS.length], x.st.name, false, true));
-    return { data, layout: mesaLayout(ready.map((x) => x.r!.mesa!), true) };
-  }, [ready.map((x) => `${x.st.id}:${x.st.name}`).join(), results.map((r, i) => (r.data ? requests[i].scope : '-')).join('|')]);
+    const { scale } = chartTheme(style);
+    const curve = seriesStyle(style, 'compareMesa', 'MESA power');
+    const sig = seriesStyle(style, 'compareSig', '95% AR(1) level');
+    const stations = ready.map((x) => stationStyle(style, x.st, x.index));
+    const data = ready.flatMap((x, k) => mesaTraces(x.r!.mesa!, curve, sig, x.st.name, false, scale, stations[k].color));
+    return {
+      data,
+      layout: mesaLayout(ready.map((x) => x.r!.mesa!), true, style),
+      series: [...stations, curve, sig],
+    };
+  }, [style, ready.map((x) => `${x.st.id}:${x.st.name}`).join(), results.map((r, i) => (r.data ? requests[i].scope : '-')).join('|')]);
 
   const sig = ready
     .map((x) => {
@@ -441,22 +499,24 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
       return p.length ? `${x.st.name}: ${listPeriods(p.slice(0, 3))}` : `${x.st.name}: none above 95%`;
     })
     .join(' · ');
+  const common = ctx.scope.common;
 
   return (
     <>
       <div className="sec-head">
         <h2 className="sec-title">Power spectrum overlay (MESA · all stations)</h2>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <MesaSettings />
-          <button type="button" className="btn-outline sm" disabled={!chart} onClick={() => void ref.current?.downloadPng(safeFileName(`mesa_overlay_${it}`))}>
-            Download PNG
-          </button>
-        </div>
+        <MesaSettings />
       </div>
       {chart ? (
-        <div className="chart-slot">
+        <ChartPlate
+          left={<span className="sec-note">{common ? `Common period ${common[0]}–${common[1]} · ` : ''}2–32 yr log period</span>}
+          series={chart.series}
+          plotRef={ref}
+          disabled={results.some((r) => r.loading)}
+          filename={safeFileName(`mesa_overlay_${it}`)}
+        >
           <PlotlyChart ref={ref} data={chart.data} layout={chart.layout} height={CHART_HEIGHT.mesaOverlay} ariaLabel="MESA power spectra for all stations" />
-        </div>
+        </ChartPlate>
       ) : (
         <div className="chart-placeholder" style={{ height: CHART_HEIGHT.mesaOverlay }}>
           {failed.length === members.length && members.length ? 'No spectra could be computed.' : 'Computing spectra…'}
@@ -483,9 +543,8 @@ export function CyclesTab() {
   const it: AnyIndexType = group === 'annual' ? 'annual_series' : group === 'monthly' ? 'monthly' : s.cycles.index;
   const setCycles = (patch: Partial<typeof s.cycles>) => dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, ...patch } } });
 
-  const controls = (exportSeries: SeriesExport | null) => (
+  const controls = (
     <>
-      {scope.isCompare && <CompareGroupSelect />}
       <div className="cyc-controls">
         <div className="cyc-selects">
           {group !== 'daily' ? (
@@ -525,14 +584,6 @@ export function CyclesTab() {
             </div>
           </details>
         </div>
-        {!scope.isCompare && (
-          <span className="btn-group">
-            <button type="button" className="btn-outline sm" disabled={!exportSeries} onClick={() => exportSeries?.txt()}>
-              Export series (.txt)
-            </button>
-            <AnclimExport small disabled={!exportSeries} onExport={(fill) => exportSeries?.anclim(fill)} />
-          </span>
-        )}
       </div>
       {it === 'custom' && <CustomIndexBuilder />}
     </>
@@ -540,11 +591,11 @@ export function CyclesTab() {
 
   const issue = it === 'custom' ? customIssue(columns, s.customIndex)
     : it !== 'annual_series' && it !== 'monthly' && !available(it) ? `This index needs ${indexVariable(it, s)}. Choose another index.` : null;
-  if (issue) return <>{controls(null)}<p className="info-note">{issue}</p></>;
+  if (issue) return <>{controls}<p className="info-note">{issue}</p></>;
   if (scope.isCompare) {
     return (
       <>
-        {controls(null)}
+        {controls}
         {scope.common ? <CompareCycles it={it} /> : <p className="info-note">No complete years in common.</p>}
       </>
     );

@@ -1,6 +1,6 @@
 import { useMemo, useRef, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
-import { axis, baseLayout, C, CHART_HEIGHT, SERIES_COLORS, yHeader } from '../lib/chartTheme';
+import { chartTheme, C, CHART_HEIGHT } from '../lib/chartTheme';
 import { toCsv } from '../lib/csv';
 import { anclimText, downloadText } from '../lib/download';
 import {
@@ -17,7 +17,9 @@ import { scopeKey, useAnalysis } from '../state/useAnalysis';
 import type {
   AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Num, Significance, SplitTrendsResult, TrendSegment,
 } from '../types';
-import { AnclimExport, CompareGroupSelect, CustomIndexBuilder, SeriesControls, ThresholdControl } from './IndexControls';
+import { AnclimExport, CustomIndexBuilder, SeriesControls, ThresholdControl } from './IndexControls';
+import { annualSeriesStyle, markedLine, seriesStyle, stationStyle, stroke, useChartStyle, type SeriesStyle } from '../state/chartStyle';
+import { ChartPlate } from './ChartPlate';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
 import { SigBadge, StatLedger, type LedgerEntry } from './StatLedger';
 
@@ -50,10 +52,40 @@ function yAxisTitle(it: AnyIndexType, unit: string | null, valueUnit: string | n
   return `Precipitation (${unit})`;
 }
 
+function LayerChecks({ annual, trend, gauss, resid }: {
+  annual: SeriesStyle; trend: SeriesStyle; gauss: SeriesStyle; resid?: SeriesStyle;
+}) {
+  const { state, dispatch } = useStore();
+  const { layers, compareLayers } = state.settings;
+  const checks = resid ? layers : compareLayers;
+  const last = !resid && Object.values(checks).filter(Boolean).length === 1;
+  return (
+    <div className="layer-checks" role="group" aria-label={resid ? 'Chart layers' : 'Comparison chart layers'}>
+      {Object.entries({ annual, trend, gauss, resid }).map(([name, item]) => {
+        if (!item) return null;
+        const checked = name === 'resid' ? layers.resid : checks[name as keyof typeof compareLayers];
+        return (
+          <label key={name}>
+            <input type="checkbox" checked={checked} disabled={checked && last}
+              onChange={(e) => dispatch({ type: 'settings', patch: resid
+                ? { layers: { ...layers, [name]: e.target.checked } }
+                : { compareLayers: { ...compareLayers, [name]: e.target.checked } } })} />
+            <span className="swatch" aria-hidden="true" style={{
+              borderTopColor: item.color, borderTopWidth: item.width,
+              borderTopStyle: item.dash === 'dash' ? 'dashed' : item.dash === 'dot' ? 'dotted' : 'solid',
+            }} />
+            {name === 'resid' ? 'Residuals panel' : item.label}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 function AutocorrelationToggle() {
   const { state, dispatch } = useStore();
   return (
-    <label className="thresh-inline">
+    <label className="thresh-inline stat-option">
       <input
         type="checkbox"
         checked={state.settings.adjustAutocorr}
@@ -167,6 +199,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const scope = useScope();
   const quality = useQuality();
   const s = state.settings;
+  const style = useChartStyle();
   const chartRef = useRef<PlotHandle>(null);
   const residRef = useRef<PlotHandle>(null);
   const column = seriesColumn(state, scope, st);
@@ -191,39 +224,48 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const chart = useMemo(() => {
     if (!r) return null;
     const { trends, index } = r;
+    const { axis, baseLayout, yHeader } = chartTheme(style);
+    const hasTrend = s.layers.trend && trends.trend_line.some((v) => v !== null);
+    const annual = annualSeriesStyle(style, hasTrend || s.layers.gauss);
+    const trend = seriesStyle(style, 'trend', 'Linear trend');
+    const gauss = seriesStyle(style, 'smoothed', `${trends.stats.gaussian?.window ?? 9}-yr Gaussian`);
+    const pos = seriesStyle(style, 'residualsPos', 'Positive residuals');
+    const neg = seriesStyle(style, 'residualsNeg', 'Negative residuals');
+    const series: SeriesStyle[] = [];
     const traces: PlotData[] = [];
     if (s.layers.annual) {
+      series.push(annual);
       traces.push({
         type: 'scatter',
-        mode: 'lines+markers',
+        ...markedLine(annual),
         name: 'Annual',
         x: trends.years,
         y: trends.values,
-        line: { color: C.maroon, width: 1.8 },
-        marker: { color: C.maroon, size: 6, symbol: 'square' },
         connectgaps: false,
         hovertemplate: '%{y:.4~g}<extra>Annual</extra>',
       });
     }
-    if (s.layers.trend && trends.trend_line.some((v) => v !== null)) {
+    if (hasTrend) {
+      series.push(trend);
       traces.push({
         type: 'scatter',
         mode: 'lines',
         name: 'Linear trend',
         x: trends.years,
         y: trends.trend_line,
-        line: { color: C.ink, width: 2.2, dash: 'dash' },
+        ...stroke(trend),
         hovertemplate: '%{y:.4~g}<extra>Linear trend</extra>',
       });
     }
     if (s.layers.gauss) {
+      series.push(gauss);
       traces.push({
         type: 'scatter',
         mode: 'lines',
         name: '9-yr Gaussian',
         x: trends.years,
         y: trends.gaussian_smooth,
-        line: { color: C.blue, width: 2.6 },
+        ...stroke(gauss),
         connectgaps: false,
         hovertemplate: '%{y:.4~g}<extra>9-yr Gaussian</extra>',
       });
@@ -238,13 +280,15 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     });
     const resid = trends.residuals;
     const maxAbs = Math.max(1e-9, ...resid.map((v) => (v === null ? 0 : Math.abs(v))));
+    if (s.layers.resid) series.push(pos, neg);
+    const bars = resid.map((v) => v !== null && v < 0 ? neg : pos);
     const residData: PlotData[] = [
       {
         type: 'bar',
         name: 'Residual',
         x: trends.years,
         y: resid,
-        marker: { color: resid.map((v) => (v !== null && v < 0 ? '#8FB3A0' : C.green)) },
+        marker: { color: bars.map((bar) => bar.color), opacity: bars.map((bar) => bar.opacity) },
         hovertemplate: '%{y:+.3~g}<extra>Residual</extra>',
       },
     ];
@@ -256,8 +300,8 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       xaxis: axis({ range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
       yaxis: axis({ range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
     });
-    return { traces, layout, residData, residLayout };
-  }, [r, s.layers, scope.yearStart, scope.yearEnd, it, valueUnit]);
+    return { traces, layout, residData, residLayout, series, layers: { annual, trend, gauss, resid: pos } };
+  }, [r, style, s.layers, scope.yearStart, scope.yearEnd, it, valueUnit]);
 
   const label = it === 'annual_series' ? `Annual ${r?.index.label ?? 'series'}`
     : it === 'custom' || it === 'monthly' ? r?.index.label ?? subject(it, column) : SUBJECT[it];
@@ -364,26 +408,6 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         ) : (
           <ThresholdControl it={it} cutoff={cutoffText} />
         )}
-        <div className="layer-checks" role="group" aria-label="Chart layers">
-          {(
-            [
-              ['annual', 'Annual', C.maroon, 'solid'],
-              ['trend', 'Linear trend', C.ink, 'dashed'],
-              ['gauss', `${window}-yr Gaussian`, C.blue, 'solid'],
-              ['resid', 'Residuals panel', C.green, 'solid'],
-            ] as const
-          ).map(([k, text, color, style]) => (
-            <label key={k}>
-              <input
-                type="checkbox"
-                checked={s.layers[k]}
-                onChange={(e) => dispatch({ type: 'settings', patch: { layers: { ...s.layers, [k]: e.target.checked } } })}
-              />
-              <span className="swatch" style={{ borderTopColor: color, borderTopStyle: style }} aria-hidden="true" /> {text}
-            </label>
-          ))}
-        </div>
-        <AutocorrelationToggle />
       </div>
 
       {res.error ? (
@@ -395,13 +419,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         </div>
       ) : chart ? (
         <>
-          <div className="chart-slot">
+          <ChartPlate left={<LayerChecks {...chart.layers} />} series={chart.series} plotRef={chartRef} filename={fileBase}>
             <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={height} ariaLabel={`${label} at ${st.name}, ${scope.yearStart}–${scope.yearEnd}`} />
-          </div>
+          </ChartPlate>
           {s.layers.resid && (
-            <div className="chart-slot" style={{ marginTop: 4 }}>
+            <ChartPlate left={<span className="sec-note">Residuals from linear trend</span>} plotRef={residRef} filename={`${fileBase}_residuals`}>
               <PlotlyChart ref={residRef} data={chart.residData} layout={chart.residLayout} height={CHART_HEIGHT.residuals} ariaLabel="Residuals from the linear trend" />
-            </div>
+            </ChartPlate>
           )}
         </>
       ) : (
@@ -434,6 +458,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       )}
       <div>
         {lead}
+        <AutocorrelationToggle />
         {ledger.length > 0 && <StatLedger entries={ledger} label="Trend statistics" />}
         {notes.length > 0 && <p className="stat-cite">{notes.join(' ')}</p>}
         {gaps.length > 0 && (
@@ -496,9 +521,6 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           <button type="button" className="btn-outline" disabled={!r} onClick={exportCsv}>
             Export CSV
           </button>
-          <button type="button" className="btn-outline" disabled={!r} onClick={() => void chartRef.current?.downloadPng(fileBase)}>
-            Download PNG
-          </button>
           <AnclimExport disabled={!r} onExport={(missing) => r && downloadText(`${fileBase}_anclim.txt`, anclimText(r.index.years, r.index.values, missing))} />
         </div>
         <button
@@ -536,11 +558,12 @@ function escapeHover(text: string): string {
 }
 
 function CompareTrends({ it }: { it: AnyIndexType }) {
-  const { state, dispatch } = useStore();
+  const { state } = useStore();
   const scope = useScope();
   const quality = useQuality();
   const s = state.settings;
   const cl = s.compareLayers;
+  const style = useChartStyle();
   const chartRef = useRef<PlotHandle>(null);
   const members = scope.members;
   const column = members.length ? seriesColumn(state, scope, members[0]) : null;
@@ -567,8 +590,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
   const check = (r: CompareRow) => comparisonHomogeneity(quality, r.station_id, indexVariable(r.index_type, s, column));
   const checking = rows.some((r) => check(r) === 'Checking…');
   const names = new Map(state.stations.map((x) => [x.id, x.name]));
-  const colorOf = new Map(members.map((m, i) => [m.id, SERIES_COLORS[i % SERIES_COLORS.length]]));
-  const activeLayerCount = Number(cl.annual) + Number(cl.trend) + Number(cl.gauss);
+  const stations = useMemo(() => new Map(members.map((m, i) => [m.id, stationStyle(style, m, i)])), [members, style]);
   const variable = indexVariable(it, s, column);
   const valueUnit = it === 'annual_series' ? members[0]?.valueUnit ?? null : null;
   const gapNotes = rows.filter((r) => r.missing_months?.length)
@@ -579,14 +601,23 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
 
   const chart = useMemo(() => {
     if (!common || !rows.length) return null;
+    const { axis, baseLayout, yHeader, scale } = chartTheme(style);
+    const annual = seriesStyle(style, 'compareAnnual', 'Annual', cl.gauss ? { width: 1.1, opacity: 0.3 } : {});
+    const trend = seriesStyle(style, 'compareTrend', 'Linear trend', cl.gauss || cl.annual ? { width: 1.6, opacity: 0.6 } : {});
+    const gauss = seriesStyle(style, 'compareSmooth', '9-yr Gaussian');
+    const series: SeriesStyle[] = [];
+    let anyTrend = false;
     const traces: PlotData[] = [];
     for (const m of members) {
       const ser = seriesByStation[m.id]?.[it];
       if (!ser) continue;
       const stName = names.get(m.id) ?? m.name;
       const safeName = escapeHover(stName);
-      const color = colorOf.get(m.id) ?? SERIES_COLORS[0];
+      const station = stations.get(m.id)!;
+      const color = station.color;
       const hasTrend = cl.trend && ser.trend_line.some((v) => v !== null);
+      if (hasTrend) anyTrend = true;
+      if (cl.annual || hasTrend || cl.gauss) series.push(station);
       const legendLayer = cl.gauss ? 'gauss' : cl.annual ? 'annual' : hasTrend ? 'trend' : null;
       const hoverLayer = cl.annual ? 'annual' : cl.gauss ? 'gauss' : hasTrend ? 'trend' : null;
 
@@ -599,8 +630,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           showlegend: legendLayer === 'annual',
           x: ser.years,
           y: ser.values,
-          line: { color, width: cl.gauss ? 1.1 : 1.7 },
-          opacity: cl.gauss ? 0.3 : 0.9,
+          ...stroke(annual, color),
           connectgaps: false,
           ...(hoverLayer === 'annual' ? { hovertemplate: `%{y:.4~g}<extra>${safeName}</extra>` } : { hoverinfo: 'skip' }),
         });
@@ -614,8 +644,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           showlegend: legendLayer === 'trend',
           x: ser.years,
           y: ser.trend_line,
-          line: { color, width: cl.gauss || cl.annual ? 1.6 : 2.3, dash: 'dash' },
-          opacity: cl.gauss || cl.annual ? 0.6 : 1,
+          ...stroke(trend, color),
           ...(hoverLayer === 'trend' ? { hovertemplate: `%{y:.4~g}<extra>${safeName}</extra>` } : { hoverinfo: 'skip' }),
         });
       }
@@ -628,28 +657,30 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           showlegend: legendLayer === 'gauss',
           x: ser.years,
           y: ser.gaussian_smooth,
-          line: { color, width: 2.4 },
+          ...stroke(gauss, color),
           connectgaps: false,
           ...(hoverLayer === 'gauss' ? { hovertemplate: `%{y:.4~g}<extra>${safeName}</extra>` } : { hoverinfo: 'skip' }),
         });
       }
     }
-    if (!traces.length) return null;
+    if (cl.annual) series.push(annual);
+    if (anyTrend) series.push(trend);
+    if (cl.gauss) series.push(gauss);
     const unit = rows[0]?.unit ?? null;
     const label = rows[0]?.label ?? subject(it, column);
     const header = yHeader(yAxisTitle(it, unit, valueUnit, variable, label));
     return {
-      traces,
+      traces, series, layers: { annual, trend, gauss },
       layout: baseLayout({
         margin: { l: 64, r: 16, t: header.topMargin, b: 40 },
         showlegend: true,
-        legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 } },
+        legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 * scale } },
         xaxis: axis({ range: [common[0] - 0.5, common[1] + 0.5] }),
         yaxis: axis({ rangemode: unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
         annotations: [header.annotation],
       }),
     };
-  }, [data, members, it, column, variable, valueUnit, common?.[0], common?.[1], cl.annual, cl.trend, cl.gauss, [...names].join()]);
+  }, [data, style, stations, members, it, column, variable, valueUnit, common?.[0], common?.[1], cl.annual, cl.trend, cl.gauss, [...names].join()]);
 
   const height = CHART_HEIGHT.trends;
 
@@ -672,12 +703,6 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
     downloadText(safeFileName(`compare_${it}_${common[0]}-${common[1]}`) + '.csv', toCsv(header, body), 'text/csv');
   };
 
-  const legendParts = [
-    cl.gauss && 'Solid = 9-yr Gaussian',
-    cl.annual && (cl.gauss ? 'Faint = annual' : 'Solid = annual'),
-    cl.trend && 'Dashed = linear trend',
-  ].filter(Boolean);
-
   return (
     <>
       <div className="controls-row">
@@ -686,35 +711,18 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
         ) : (
           it !== 'custom' && <ThresholdControl it={it} cutoff={null} />
         )}
-        <div className="layer-checks" role="group" aria-label="Comparison chart layers">
-          {(
-            [
-              ['annual', 'Annual', C.muted, 'solid', 1.5],
-              ['trend', 'Linear trend', C.muted, 'dashed', 2],
-              ['gauss', '9-yr Gaussian', C.ink, 'solid', 2.5],
-            ] as const
-          ).map(([k, text, color, style, width]) => (
-            <label key={k}>
-              <input
-                type="checkbox"
-                checked={cl[k]}
-                disabled={cl[k] && activeLayerCount === 1}
-                onChange={(e) => dispatch({ type: 'settings', patch: { compareLayers: { ...cl, [k]: e.target.checked } } })}
-              />
-              <span className="swatch" style={{ borderTopColor: color, borderTopStyle: style, borderTopWidth: width }} aria-hidden="true" /> {text}
-            </label>
-          ))}
-        </div>
-        <AutocorrelationToggle />
       </div>
       {error ? (
         <div className="inline-error" role="alert">
           <span>Could not compare stations: {error}</span>
         </div>
       ) : chart ? (
-        <div className="chart-slot">
-          <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={height} ariaLabel={`${subject(it, column)} across stations, ${common[0]}–${common[1]}`} />
-        </div>
+        <ChartPlate left={<LayerChecks {...chart.layers} />} series={chart.series} plotRef={chartRef}
+          disabled={loading || !chart.traces.length} filename={safeFileName(`compare_${it}_${common[0]}-${common[1]}`)}>
+          {chart.traces.length ? (
+            <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={height} ariaLabel={`${subject(it, column)} across stations, ${common[0]}–${common[1]}`} />
+          ) : <p className="info-note">No results for the selected layers.</p>}
+        </ChartPlate>
       ) : (
         <div className="chart-placeholder" style={{ height }}>
           {loading ? 'Comparing stations…' : 'No results'}
@@ -722,7 +730,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
       )}
       {chart && (
         <div className="inline-legend">
-          {legendParts.join(' · ')} · Click a station in the legend to hide or show it
+          Click a station in the legend to hide or show it
         </div>
       )}
       <p className="sec-note" style={{ margin: '0 0 4px' }}>
@@ -742,6 +750,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           {baselineNotes.length === 1 ? 'Its cutoff comes' : 'Their cutoffs come'} from the covered years alone.
         </p>
       )}
+      <AutocorrelationToggle />
       <div className="table-scroll">
         <table className="cmp-table">
           <thead>
@@ -763,7 +772,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
               return (
                 <tr key={`${r.station_id}-${r.index_type}`}>
                   <td>
-                    <span className="st-swatch" style={{ backgroundColor: colorOf.get(r.station_id) }} aria-hidden="true" />
+                    <span className="st-swatch" style={{ backgroundColor: stations.get(r.station_id)?.color }} aria-hidden="true" />
                     <strong>{names.get(r.station_id) ?? r.station_name}</strong>
                   </td>
                   <td>
@@ -796,9 +805,6 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           <button type="button" className="btn-outline" disabled={!rows.length || loading || checking} onClick={exportCsv}>
             Export CSV
           </button>
-          <button type="button" className="btn-outline" disabled={!chart || loading} onClick={() => void chartRef.current?.downloadPng(safeFileName(`compare_${it}_${common[0]}-${common[1]}`))}>
-            Download PNG
-          </button>
         </div>
       </div>
     </>
@@ -822,7 +828,7 @@ export function TrendsTab() {
 
   if (group !== 'daily') {
     const type = group === 'monthly' ? 'monthly' : 'annual_series';
-    if (scope.isCompare) return <><CompareGroupSelect /><CompareTrends it={type} /></>;
+    if (scope.isCompare) return <CompareTrends it={type} />;
     return st && (
       <>
         <p className="sec-note" style={{ margin: '0 0 10px' }}>
@@ -844,7 +850,6 @@ export function TrendsTab() {
     : `This index needs ${isExtreme(it) ? 'TMAX or TMIN' : 'PRCP'}. Choose another index or use Custom Index with a numeric column.`;
   return (
     <>
-      {scope.isCompare && <CompareGroupSelect />}
       <div className="index-tabs" role="tablist" aria-label="Climate index">
         {tabs.map(([type, label]) => (
           <button
