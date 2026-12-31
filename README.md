@@ -6,6 +6,18 @@ Climate station data reader and analysis app by Aiden Cabrera for the Ramapo Cli
 
 Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. Built-in Tri-State sample data is included if you want to try it without uploading files.
 
+<p>
+  <img src="docs/screenshots/trends-workspace.png" alt="DataReader Web Climate Trends workspace showing Philadelphia Hot Days from 1940 to 2024 with annual counts, linear trend, 9-year Gaussian smooth, statistical telemetry ledger, and station sidebar with a homogeneity warning flag on Newark" width="1440" height="900" />
+  <br />
+  <em>Climate Trends: single-station Hot Days analysis (1940–2024) with autocorrelation-adjusted linear and Mann-Kendall telemetry and station homogeneity flags.</em>
+</p>
+
+<p>
+  <img src="docs/screenshots/cycles-wavelet.png" alt="DataReader Web Cycles workspace showing a Maximum Entropy Spectral Analysis power spectrum with 95% AR(1) red-noise threshold above a Morlet Continuous Wavelet Transform scalogram with Viridis power scale, 95% significance contours, cone of influence, and global wavelet power" width="1440" height="1243" />
+  <br />
+  <em>Cycles: Maximum Entropy Spectral Analysis (MESA) and Morlet wavelet scalogram with 95% red-noise contours, cone of influence, and global wavelet power.</em>
+</p>
+
 ## What it does
 
 - **Import & spreadsheet:** Opens the main NOAA climate CSVs (see [Supported files](#supported-files)), Excel workbooks (`.xlsx`/`.xls`, with a sheet picker that preselects NOAA daily data in multi-sheet workbooks), pre-computed annual `.txt` series, and generic tables with column mapping. Includes a virtualized spreadsheet for sorting, filtering, editing, and exporting large daily tables, with local browser autosave.
