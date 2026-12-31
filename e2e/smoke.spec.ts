@@ -17,6 +17,10 @@ test('end-to-end workbench flow: Import -> Quality -> Spreadsheet -> Trends -> C
   // Load the built-in Tri-State sample stations (boots Pyodide + parses via crg_climate).
   await page.getByRole('button', { name: 'Load sample stations' }).click();
   await expect(openBtn).toBeEnabled({ timeout: 90_000 });
+  await expect(page.getByText('Loaded stations (3)')).toBeVisible();
+  for (const name of ['Philadelphia', 'LaGuardia', 'Newark']) {
+    await expect(page.locator('.station-row', { hasText: name })).toContainText('daily · 1940–2024');
+  }
   await openBtn.click();
 
   // 1. Data & Quality tab renders station coverage & homogeneity plot.

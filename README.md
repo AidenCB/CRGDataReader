@@ -4,18 +4,18 @@ Climate station data reader and analysis app by Aiden Cabrera for the Ramapo Cli
 
 **Live app:** <https://aidencb.github.io/CRGDataReader/>
 
-Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. Built-in Tri-State sample data is included if you want to try it without uploading files.
+Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. To try it without uploading files, choose **Load sample stations**: real NOAA GHCN-Daily records for Philadelphia, LaGuardia and Newark airports ([details](#sample-stations)).
 
 <p>
-  <img src="docs/screenshots/trends-workspace.png" alt="DataReader Web Climate Trends workspace showing Philadelphia Hot Days from 1940 to 2024 with annual counts, linear trend, 9-year Gaussian smooth, statistical telemetry ledger, and station sidebar with a homogeneity warning flag on Newark" width="1440" height="900" />
+  <img src="docs/screenshots/trends-workspace.png" alt="DataReader Web Climate Trends workspace showing NOAA Hot Days at LaGuardia Airport from 1940 to 2024 with annual counts, linear trend, 9-year Gaussian smooth, statistical telemetry ledger, and station sidebar with a homogeneity warning flag on Newark" width="1440" height="900" />
   <br />
-  <em>Climate Trends: single-station Hot Days analysis (1940–2024) with autocorrelation-adjusted linear and Mann-Kendall telemetry and station homogeneity flags.</em>
+  <em>Climate Trends: Hot Days at LaGuardia Airport (NOAA GHCN-Daily, 1940–2024) with autocorrelation-adjusted linear and Mann-Kendall telemetry and station homogeneity flags.</em>
 </p>
 
 <p>
-  <img src="docs/screenshots/cycles-wavelet.png" alt="DataReader Web Cycles workspace showing a Maximum Entropy Spectral Analysis power spectrum with 95% AR(1) red-noise threshold above a Morlet Continuous Wavelet Transform scalogram with Viridis power scale, 95% significance contours, cone of influence, and global wavelet power" width="1440" height="1243" />
+  <img src="docs/screenshots/cycles-wavelet.png" alt="DataReader Web Cycles workspace for LaGuardia Airport Hot Days, 1940 to 2024, showing a Maximum Entropy Spectral Analysis power spectrum with 95% AR(1) red-noise threshold above a Morlet Continuous Wavelet Transform scalogram with Viridis power scale, 95% significance contours, cone of influence, and global wavelet power" width="1440" height="1243" />
   <br />
-  <em>Cycles: Maximum Entropy Spectral Analysis (MESA) and Morlet wavelet scalogram with 95% red-noise contours, cone of influence, and global wavelet power.</em>
+  <em>Cycles: Maximum Entropy Spectral Analysis (MESA) and Morlet wavelet scalogram of the same LaGuardia record, with 95% red-noise contours, cone of influence, and global wavelet power.</em>
 </p>
 
 ## What it does
@@ -48,6 +48,18 @@ Monthly files are combined into annual or seasonal values for any numeric column
 ```bash
 python3 scripts/fetch_ghcnd.py USW00094728 USW00014732 --start 1980 --end 2010 -o stations.csv
 ```
+
+## Sample stations
+
+The built-in samples are real historical observations, not simulated data. They are NOAA's daily summaries for 1940–2024 (°F and inches), stored unmodified as gzipped CSVs in `public/samples/`:
+
+| Station | GHCN-Daily ID | Dates |
+|---|---|---|
+| Philadelphia International Airport | `USW00013739` | 1940-07-01 to 2024-12-31, with no data from 1945-06-23 to 1945-11-30 |
+| LaGuardia Airport | `USW00014732` | 1940-01-01 to 2024-12-31 |
+| Newark Liberty International Airport | `USW00014734` | 1940-01-01 to 2024-12-31 |
+
+Source: NOAA National Centers for Environmental Information, [Global Historical Climatology Network - Daily](https://www.ncei.noaa.gov/products/land-based-station/global-historical-climatology-network-daily) (public domain). The values are not homogenized, so station moves and instrument changes remain in them.
 
 ## Use from AI agents (MCP)
 
