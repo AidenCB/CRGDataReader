@@ -84,6 +84,18 @@ export function annualSeriesStyle(style: ChartStyle, overlaid = true, label = 'A
   return seriesStyle(style, 'annual', label, overlaid ? {} : { opacity: 1 });
 }
 
+/** 95% wavelet contour: white on the dark scales, ink on YlOrRd, whose high-power colours are pale yellow. */
+export function contourStyle(style: ChartStyle): SeriesStyle {
+  return seriesStyle(style, 'contour', '95% contour', style.waveletColorscale === 'YlOrRd' ? { color: C.ink } : {});
+}
+
+const DASH_WORD: Record<Stroke['dash'], string> = { solid: 'Solid', dash: 'Dashed', dot: 'Dotted' };
+
+/** Names a line's stroke for a caption, such as "Dotted" in "Dotted line". */
+export function dashWord(s: SeriesStyle): string {
+  return DASH_WORD[s.dash];
+}
+
 // Station colour identifies the station across tabs. Stroke identifies the layer within a comparison.
 export function stationStyle(style: ChartStyle, station: { id: string; name: string }, index: number): SeriesStyle {
   const role = `station:${station.id}` as const;
@@ -156,8 +168,11 @@ export function updateChartStyle(patch: Partial<ChartStyle>) {
   listeners.forEach((notify) => notify());
 }
 
+/** An undefined value clears that override, so the series follows its default again. */
 export function updateSeries(role: Role, patch: Partial<Stroke>) {
-  updateChartStyle({ series: { ...current.series, [role]: { ...current.series[role], ...patch } } });
+  const next = Object.fromEntries(Object.entries({ ...current.series[role], ...patch }).filter(([, value]) => value !== undefined));
+  const { [role]: _, ...others } = current.series;
+  updateChartStyle({ series: Object.keys(next).length ? { ...others, [role]: next } : others });
 }
 
 export function resetChartStyle() {

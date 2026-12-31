@@ -5,7 +5,7 @@ import { MobileScopeStrip, ScopeSidebar, SIDEBAR_ID } from './ScopeSidebar';
 /** Below this width the sidebar becomes a strip above the canvas. Matches the stylesheet. */
 export const NARROW_QUERY = '(max-width: 760px)';
 
-function useMediaQuery(query: string): boolean {
+export function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
     (onChange) => {
       if (typeof window.matchMedia !== 'function') return () => undefined;

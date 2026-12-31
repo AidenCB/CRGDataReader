@@ -31,7 +31,7 @@ How DataReader Web looks and behaves, and the checks that keep it that way. Toke
 
 The accent covers under 10% of the viewport. Secondary controls (station items, unit and filter toggles, the dropzone, open column headers) never take a solid maroon fill: they use the tint, a 2px maroon indicator, or maroon text.
 
-Chart series: maroon annual values (50% opacity when overlaid with the linear trend or Gaussian smooth in single-station Trends; 100% when solo), maritime blue `#1D4E7A` Gaussian smooth, ink dashed linear trend, station colours (`SERIES_COLORS`) in Compare All, Viridis for the wavelet scalogram. `C.red` (`#C41E1E`) is reserved for significance lines in Cycles.
+Chart series: maroon annual values (50% opacity when overlaid with the linear trend or Gaussian smooth in single-station Trends; 100% when solo), maritime blue `#1D4E7A` Gaussian smooth, ink dashed linear trend, station colours (`SERIES_COLORS`) in Compare All, Viridis for the wavelet scalogram. The 95% wavelet contour is white, or ink on YlOrRd, where high power is pale yellow. `C.red` (`#C41E1E`) is reserved for significance lines in Cycles.
 
 ## Typography
 
@@ -78,7 +78,7 @@ Desktop (1280)                                   Mobile (390)
 - **Station item**: name, then `kind · first–last` in mono (`no dates` without a date range), ellipsis with a `title` for long names. Selected: white surface and a 2px maroon left indicator. A possible shift adds a `!` mark (`--warning` on `--warning-bg`, `--warning-line` border) with screen-reader text.
 - **Resize separator**: focusable `role="separator"` with `aria-valuemin/max/now` and `aria-controls`; Arrow keys step 16px, Home/End jump to the bounds. Dragging uses pointer capture and writes the CSS variable at most once per frame; the width is saved on release.
 - **Statistical telemetry ledger** (`StatLedger`): a `<dl>` row of readings, term in Sans, value in Mono, with a significance badge. Only genuine statistics go in it; exclusions, cutoff notes and warnings stay as prose.
-- **Chart plate**: 1px `--line` border and 4px padding around the Plotly element. The border sits outside the measured element, so `CHART_HEIGHT` values stay exact. The header and tray also sit outside the plot. Browser-local style overrides use semantic series keys and stay separate from the analysis session.
+- **Chart plate**: 1px `--line` border and 4px padding around the Plotly element. The border sits outside the measured element, so `CHART_HEIGHT` values stay exact. The header and tray also sit outside the plot. Browser-local style overrides use semantic series keys and stay separate from the analysis session. `Med` width clears the override, so a line returns to its adaptive default. Below 760px the wavelet keeps standard text on screen, while its PNG export uses the chosen text size.
 - **PNG export**: `downloadChartPng` embeds Plex Sans 400/600 and Plex Mono 400 in the chart SVG before rasterizing at 2×, because an SVG drawn as an image cannot use the page's web fonts. If that fails, Plotly's own export runs in system fonts.
 
 ## Interaction and accessibility

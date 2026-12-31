@@ -4,6 +4,7 @@ import {
   CHART_STYLE_KEY,
   DEFAULT_STYLE,
   annualSeriesStyle,
+  contourStyle,
   markedLine,
   readChartStyle,
   reloadChartStyle,
@@ -134,6 +135,26 @@ describe('chartStyle store', () => {
     expect(readChartStyle()).toEqual(DEFAULT_STYLE);
     expect(() => updateSeries('annual', { opacity: 0.7 })).not.toThrow();
     expect(() => resetChartStyle()).not.toThrow();
+  });
+
+  it('clears an override set to undefined, so the series follows its adaptive default again', () => {
+    updateSeries('compareAnnual', { width: 4 });
+    updateSeries('compareAnnual', { width: undefined });
+    expect(readChartStyle().series).toEqual({});
+    const loaded = readChartStyle();
+    expect(seriesStyle(loaded, 'compareAnnual', 'Annual', { width: 1.1 }).width).toBe(1.1);
+
+    updateSeries('compareAnnual', { width: 4, dash: 'dot' });
+    updateSeries('compareAnnual', { width: undefined });
+    expect(readChartStyle().series.compareAnnual).toEqual({ dash: 'dot' });
+  });
+
+  it('draws the wavelet contour in ink on YlOrRd unless the user chose a color', () => {
+    expect(contourStyle(DEFAULT_STYLE).color).toBe('#FFFFFF');
+    updateChartStyle({ waveletColorscale: 'YlOrRd' });
+    expect(contourStyle(readChartStyle()).color).toBe(C.ink);
+    updateSeries('contour', { color: '#0072B2' });
+    expect(contourStyle(readChartStyle()).color).toBe('#0072B2');
   });
 
   it('scales yHeader topMargin and axis typography with textScale so exported headers do not clip', () => {

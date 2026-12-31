@@ -56,7 +56,8 @@ function SeriesRow({ series: s }: { series: SeriesStyle }) {
       )}
       {s.controls !== 'bar' && s.controls !== 'color' && (
         <>
-          <Segments label="Width" value={s.width} options={[[1, 'Thin'], [s.mediumWidth, 'Med'], [4, 'Bold']]} onChange={(width) => set({ width })} />
+          <Segments label="Width" value={s.width} options={[[1, 'Thin'], [s.mediumWidth, 'Med'], [4, 'Bold']]}
+            onChange={(width) => set({ width: width === s.mediumWidth ? undefined : width })} />
           <Segments label="Dash style" value={s.dash} options={[['solid', 'Solid'], ['dash', 'Dash'], ['dot', 'Dot']]} onChange={(dash) => set({ dash })} />
         </>
       )}

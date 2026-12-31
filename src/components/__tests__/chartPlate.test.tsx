@@ -5,7 +5,7 @@ import { ChartPlate } from '../ChartPlate';
 import { CyclesTab } from '../CyclesTab';
 import { TrendsTab } from '../TrendsTab';
 import type { PlotHandle } from '../PlotlyChart';
-import { resetChartStyle, seriesStyle, useChartStyle } from '../../state/chartStyle';
+import { resetChartStyle, seriesStyle, updateChartStyle, useChartStyle } from '../../state/chartStyle';
 import { QualityContext, qualityRange, useQualityAll } from '../../state/quality';
 import { sheetFromStation } from '../../state/sheet';
 import { metaFromPy } from '../../state/stations';
@@ -18,11 +18,12 @@ vi.mock('../PlotlyChart', async () => {
   const React = await import('react');
   return {
     PlotlyChart: React.forwardRef(function MockPlot(
-      { data, layout, ariaLabel }: { data: unknown; layout: unknown; ariaLabel: string },
+      { data, layout, ariaLabel, exportFigure }: { data: unknown; layout: unknown; ariaLabel: string; exportFigure?: unknown },
       ref: React.ForwardedRef<PlotHandle>,
     ) {
       React.useImperativeHandle(ref, () => ({ downloadPng: vi.fn().mockResolvedValue(undefined) }));
-      return <div role="img" aria-label={ariaLabel} data-traces={JSON.stringify(data)} data-layout={JSON.stringify(layout)} />;
+      return <div role="img" aria-label={ariaLabel} data-traces={JSON.stringify(data)} data-layout={JSON.stringify(layout)}
+        data-export={exportFigure ? JSON.stringify(exportFigure) : undefined} />;
     }),
     preloadPlotly: () => undefined,
   };
@@ -275,5 +276,86 @@ describe('Trends and Cycles visual styling integration', () => {
     const footer = document.querySelector('.action-footer')!;
     expect(within(footer as HTMLElement).getByRole('button', { name: 'Export series (.txt)' })).toBeTruthy();
     expect(within(footer as HTMLElement).getByRole('button', { name: 'Export ANCLIM (.txt)' })).toBeTruthy();
+  });
+
+  it('returns Compare All Annual to its adaptive width when Med is chosen', async () => {
+    show({ tab: 'trends', selected: 'all' });
+    const plot = await screen.findByRole('img', { name: /Hot days across stations/ });
+    // Annual is drawn first for each station.
+    const annualWidth = () => (JSON.parse(plot.dataset.traces!) as Array<Record<string, any>>)[0].line.width;
+    const gauss = () => screen.getByRole('checkbox', { name: '9-yr Gaussian' }) as HTMLInputElement;
+    const annual = () => screen.getByRole('checkbox', { name: 'Annual' }) as HTMLInputElement;
+    if (!annual().checked) fireEvent.click(annual());
+    if (gauss().checked) fireEvent.click(gauss());
+    const solo = annualWidth();
+    fireEvent.click(gauss());
+    const overlaid = annualWidth();
+    expect(overlaid).toBeLessThan(solo);
+
+    fireEvent.click(screen.getByRole('button', { name: /Chart style/ }));
+    const row = within(screen.getByRole('group', { name: 'Annual' }));
+    fireEvent.click(row.getByRole('button', { name: 'Bold' }));
+    expect(annualWidth()).toBe(4);
+    fireEvent.click(row.getByRole('button', { name: 'Med' }));
+    expect(annualWidth()).toBe(overlaid);
+    expect(row.getByRole('button', { name: 'Med' }).getAttribute('aria-pressed')).toBe('true');
+
+    // The checkbox swatch stays legible while the plotted line is thin.
+    const swatch = within(screen.getByRole('group', { name: 'Comparison chart layers' })).getByText('Annual').querySelector('.swatch') as HTMLElement;
+    expect(swatch.style.borderTopWidth).toBe('2.5px');
+
+    fireEvent.click(gauss());
+    expect(annualWidth()).toBe(solo);
+  });
+
+  it('names the chosen dash style in the Cycles captions', async () => {
+    show({ tab: 'cycles' });
+    await screen.findByRole('img', { name: /Morlet wavelet power/ });
+    const legends = () => [...document.querySelectorAll('.inline-legend')].map((el) => el.textContent);
+    expect(legends()[0]).toContain('Dashed line = 95% AR(1)');
+    expect(legends()[1]).toContain('Dashed contour = 95%');
+    expect(legends()[1]).toContain('Dashed line in Global power = 95% threshold');
+
+    const [mesa, wavelet] = screen.getAllByRole('button', { name: /Chart style/ });
+    const pick = (row: string, dash: string) =>
+      fireEvent.click(within(screen.getByRole('group', { name: row })).getByRole('button', { name: dash }));
+    fireEvent.click(mesa);
+    pick('95% AR(1) level', 'Solid');
+    fireEvent.click(wavelet);
+    pick('95% contour', 'Dot');
+    pick('Global 95% level', 'Solid');
+    expect(legends()[0]).toContain('Solid line = 95% AR(1)');
+    expect(legends()[1]).toContain('Dotted contour = 95%');
+    expect(legends()[1]).toContain('Solid line in Global power = 95% threshold');
+    expect(screen.getByText(/Areas inside the dotted contours/)).toBeTruthy();
+
+    cleanup();
+    show({ tab: 'cycles', selected: 'all' });
+    await screen.findByRole('img', { name: 'MESA power spectra for all stations' });
+    expect(legends()[0]).toContain('Dashed lines = each station');
+    fireEvent.click(screen.getByRole('button', { name: /Chart style/ }));
+    pick('95% AR(1) level', 'Dot');
+    expect(legends()[0]).toContain('Dotted lines = each station');
+  });
+
+  it('keeps wavelet text at standard size on a phone while the PNG export uses the chosen size', async () => {
+    updateChartStyle({ textScale: 'poster' });
+    const titleSizes = (figure: { data: any[]; layout: any }) => [figure.data[0].colorbar.title.font.size, figure.layout.xaxis2.title.font.size];
+    const drawn = (plot: HTMLElement) => ({ data: JSON.parse(plot.dataset.traces!), layout: JSON.parse(plot.dataset.layout!) });
+
+    show({ tab: 'cycles' });
+    const desktop = await screen.findByRole('img', { name: /Morlet wavelet power/ });
+    expect(titleSizes(drawn(desktop))).toEqual([12.5 * 1.5, 13 * 1.5]);
+    expect(desktop.dataset.export).toBeUndefined();
+    const desktopFigure = drawn(desktop);
+    cleanup();
+
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 760px)', media: query, addEventListener: () => undefined, removeEventListener: () => undefined,
+    }));
+    show({ tab: 'cycles' });
+    const phone = await screen.findByRole('img', { name: /Morlet wavelet power/ });
+    expect(titleSizes(drawn(phone))).toEqual([12.5, 13]);
+    expect(JSON.parse(phone.dataset.export!)).toEqual(desktopFigure);
   });
 });

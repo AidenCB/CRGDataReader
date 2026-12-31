@@ -1,16 +1,17 @@
 import { useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
-import type { PlotData } from 'plotly.js-cartesian-dist-min';
+import type { PlotData, PlotFigure } from 'plotly.js-cartesian-dist-min';
 import { chartTheme, C, CHART_HEIGHT } from '../lib/chartTheme';
 import { anclimText, downloadText, yearValueText } from '../lib/download';
 import { INDEX_ORDER, isExtreme, safeFileName } from '../lib/format';
 import { revisions } from '../state/quality';
 import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis, type AnalysisRequest } from '../state/useAnalysis';
-import { seriesStyle, stationStyle, stroke, useChartStyle, type ChartStyle, type SeriesStyle } from '../state/chartStyle';
+import { contourStyle, dashWord, seriesStyle, stationStyle, stroke, useChartStyle, type ChartStyle, type SeriesStyle } from '../state/chartStyle';
 import type { AnyIndexType, CycleSeries, CyclesResult, IndexType, MesaResult, WaveletResult } from '../types';
 import { ChartPlate } from './ChartPlate';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
 import { AnclimExport, CustomIndexBuilder, SeriesControls } from './IndexControls';
+import { NARROW_QUERY, useMediaQuery } from './WorkspaceLayout';
 import { customIssue, extremeFileTag, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable, seriesColumn } from '../state/indices';
 
 const MIN_P = 2;
@@ -150,6 +151,99 @@ function mesaLayout(spectra: MesaResult[], showLegend: boolean, style: ChartStyl
   });
 }
 
+/** Scalogram, colour bar and Global power panel. `compact` moves the panels apart so a phone fits their titles. */
+function waveletFigure(
+  w: WaveletResult, style: ChartStyle, contour: SeriesStyle, globalPower: SeriesStyle, globalSig: SeriesStyle, compact = false,
+): PlotFigure {
+  const { axis, axisTitle, baseLayout, yHeader, scale } = chartTheme(style);
+  const ys = w.periods;
+  const coiTop = MAX_P * 1.02;
+  const coi = w.coi.map((c) => Math.min(Math.max(c, MIN_P * 0.98), coiTop));
+  const data: PlotData[] = [
+    {
+      type: 'heatmap',
+      x: w.years,
+      y: ys,
+      z: w.power,
+      colorscale: style.waveletColorscale,
+      zsmooth: 'best',
+      colorbar: {
+        title: { text: 'Power', side: 'top', font: { size: 12.5 * scale, weight: 600, color: C.ink } },
+        thickness: 12,
+        len: 1,
+        x: compact ? 0.62 : 0.735,
+        xpad: 4,
+        tickfont: { size: 12 * scale, color: C.tick },
+        outlinewidth: 0,
+      },
+      hovertemplate: '%{x} · %{y:.1f} yr<br>power %{z:.2f}<extra></extra>',
+    },
+    {
+      type: 'contour',
+      x: w.years,
+      y: ys,
+      z: w.sig95,
+      contours: { start: 1, end: 1, size: 1, coloring: 'none' },
+      line: { color: contour.color, width: contour.width, dash: contour.dash },
+      opacity: contour.opacity,
+      showscale: false,
+      hoverinfo: 'skip',
+      name: '95% significance',
+    },
+    {
+      type: 'scatter',
+      mode: 'lines',
+      x: [...w.years, ...[...w.years].reverse()],
+      y: [...coi, ...w.years.map(() => coiTop)],
+      fill: 'toself',
+      fillcolor: 'rgba(8, 8, 10, 0.58)',
+      line: { width: 0 },
+      hoverinfo: 'skip',
+      name: 'Cone of influence',
+    },
+    {
+      type: 'scatter',
+      mode: 'lines',
+      x: w.years,
+      y: coi,
+      line: { color: 'rgba(255,255,255,0.7)', width: 1 },
+      hoverinfo: 'skip',
+    },
+    {
+      type: 'scatter',
+      mode: 'lines',
+      name: 'Global power',
+      x: w.global_power,
+      y: ys,
+      xaxis: 'x2',
+      yaxis: 'y',
+      ...stroke(globalPower),
+      hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>Global power</extra>',
+    },
+    {
+      type: 'scatter',
+      mode: 'lines',
+      name: '95% threshold',
+      x: w.global_signif,
+      y: ys,
+      xaxis: 'x2',
+      yaxis: 'y',
+      ...stroke(globalSig),
+      hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>95% threshold</extra>',
+    },
+  ];
+  const header = yHeader('Period (years)');
+  const layout = baseLayout({
+    hovermode: 'closest',
+    margin: { l: 64, r: 16, t: header.topMargin, b: 48 },
+    annotations: [header.annotation],
+    xaxis: axis({ domain: [0, compact ? 0.6 : 0.7], range: [w.years[0] - 0.5, w.years[w.years.length - 1] + 0.5], showgrid: false, title: axisTitle('Year') }),
+    xaxis2: axis({ domain: [compact ? 0.79 : 0.82, 1], anchor: 'y', title: axisTitle('Global power'), rangemode: 'tozero', nticks: 4 }),
+    yaxis: periodAxis(axis, { showgrid: false }),
+  });
+  return { data, layout };
+}
+
 // ---------------------------------------------------------------------------
 
 function MesaSettings() {
@@ -240,6 +334,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   const style = useChartStyle();
   const mesaRef = useRef<PlotHandle>(null);
   const cwtRef = useRef<PlotHandle>(null);
+  const narrow = useMediaQuery(NARROW_QUERY);
   const res = useAnalysis<CyclesResult>(cyclesRequest(st, it, { wavelet: true }, ctx));
   const r = res.stale ? null : res.data;
   const series = ctx.s.cycles.series;
@@ -259,97 +354,14 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   const cwtChart = useMemo(() => {
     const w = r?.wavelet;
     if (!w) return null;
-    const { axis, axisTitle, baseLayout, yHeader, scale } = chartTheme(style);
-    const contour = seriesStyle(style, 'contour', '95% contour');
+    const contour = contourStyle(style);
     const globalPower = seriesStyle(style, 'globalPower', 'Global power');
     const globalSig = seriesStyle(style, 'globalSig', 'Global 95% level');
-    const ys = w.periods;
-    const coiTop = MAX_P * 1.02;
-    const coi = w.coi.map((c) => Math.min(Math.max(c, MIN_P * 0.98), coiTop));
-    const data: PlotData[] = [
-      {
-        type: 'heatmap',
-        x: w.years,
-        y: ys,
-        z: w.power,
-        colorscale: style.waveletColorscale,
-        zsmooth: 'best',
-        colorbar: {
-          title: { text: 'Power', side: 'top', font: { size: 12.5 * scale, weight: 600, color: C.ink } },
-          thickness: 12,
-          len: 1,
-          x: 0.735,
-          xpad: 4,
-          tickfont: { size: 12 * scale, color: C.tick },
-          outlinewidth: 0,
-        },
-        hovertemplate: '%{x} · %{y:.1f} yr<br>power %{z:.2f}<extra></extra>',
-      },
-      {
-        type: 'contour',
-        x: w.years,
-        y: ys,
-        z: w.sig95,
-        contours: { start: 1, end: 1, size: 1, coloring: 'none' },
-        line: { color: contour.color, width: contour.width, dash: contour.dash },
-        opacity: contour.opacity,
-        showscale: false,
-        hoverinfo: 'skip',
-        name: '95% significance',
-      },
-      {
-        type: 'scatter',
-        mode: 'lines',
-        x: [...w.years, ...[...w.years].reverse()],
-        y: [...coi, ...w.years.map(() => coiTop)],
-        fill: 'toself',
-        fillcolor: 'rgba(8, 8, 10, 0.58)',
-        line: { width: 0 },
-        hoverinfo: 'skip',
-        name: 'Cone of influence',
-      },
-      {
-        type: 'scatter',
-        mode: 'lines',
-        x: w.years,
-        y: coi,
-        line: { color: 'rgba(255,255,255,0.7)', width: 1 },
-        hoverinfo: 'skip',
-      },
-      {
-        type: 'scatter',
-        mode: 'lines',
-        name: 'Global power',
-        x: w.global_power,
-        y: ys,
-        xaxis: 'x2',
-        yaxis: 'y',
-        ...stroke(globalPower),
-        hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>Global power</extra>',
-      },
-      {
-        type: 'scatter',
-        mode: 'lines',
-        name: '95% threshold',
-        x: w.global_signif,
-        y: ys,
-        xaxis: 'x2',
-        yaxis: 'y',
-        ...stroke(globalSig),
-        hovertemplate: '%{y:.1f} yr: %{x:.3g}<extra>95% threshold</extra>',
-      },
-    ];
-    const header = yHeader('Period (years)');
-    const layout = baseLayout({
-      hovermode: 'closest',
-      margin: { l: 64, r: 16, t: header.topMargin, b: 48 },
-      annotations: [header.annotation],
-      xaxis: axis({ domain: [0, 0.7], range: [w.years[0] - 0.5, w.years[w.years.length - 1] + 0.5], showgrid: false, title: axisTitle('Year') }),
-      xaxis2: axis({ domain: [0.82, 1], anchor: 'y', title: axisTitle('Global power'), rangemode: 'tozero', nticks: 4 }),
-      yaxis: periodAxis(axis, { showgrid: false }),
-    });
-    return { data, layout, series: [contour, globalPower, globalSig] };
-  }, [r, style]);
+    const full = waveletFigure(w, style, contour, globalPower, globalSig);
+    // A phone has no room for larger text beside the side panel. Exports are at least 720px wide, so they keep it.
+    const figure = narrow ? waveletFigure(w, { ...style, textScale: 'standard' }, contour, globalPower, globalSig, true) : full;
+    return { ...figure, exportFigure: narrow ? full : undefined, contour, globalSig, series: [contour, globalPower, globalSig] };
+  }, [r, style, narrow]);
 
   const where = `at ${st.name}`;
   const { column, aggregation, season } = ctx.s.customIndex;
@@ -400,7 +412,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
               <PlotlyChart ref={mesaRef} data={mesaChart.data} layout={mesaChart.layout} height={CHART_HEIGHT.mesa} ariaLabel={`MESA power spectrum ${where}`} />
             </ChartPlate>
             <div className="inline-legend">
-              Dashed line = 95% AR(1) red-noise significance · Filled squares = peaks above it · Log period axis (2–32 yr) · AR order {r.mesa.ar_order} ({arMode})
+              {dashWord(mesaChart.series[1])} line = 95% AR(1) red-noise significance · Filled squares = peaks above it · Log period axis (2–32 yr) · AR order {r.mesa.ar_order} ({arMode})
             </div>
             <p className="stat-lead">{mesaLead(r.mesa, series, where)}</p>
             {interp.length > 0 && <p className="stat-cite">Missing years filled by linear interpolation: {interp.join(', ')}.</p>}
@@ -424,11 +436,12 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
               disabled={res.stale}
               filename={`${fileBase}_wavelet`}
             >
-              <PlotlyChart ref={cwtRef} data={cwtChart.data} layout={cwtChart.layout} height={CHART_HEIGHT.wavelet} ariaLabel={`Morlet wavelet power ${where}`} />
+              <PlotlyChart ref={cwtRef} data={cwtChart.data} layout={cwtChart.layout} height={CHART_HEIGHT.wavelet} ariaLabel={`Morlet wavelet power ${where}`}
+                exportFigure={cwtChart.exportFigure} />
             </ChartPlate>
             <div className="inline-legend">
-              {style.waveletColorscale} power scale · Dashed contour = 95% red-noise significance · Darkened edges = cone of influence · Dashed line in Global power =
-              95% threshold
+              {style.waveletColorscale} power scale · {dashWord(cwtChart.contour)} contour = 95% red-noise significance · Darkened edges = cone of influence ·{' '}
+              {dashWord(cwtChart.globalSig)} line in Global power = 95% threshold
             </div>
             <p className="stat-lead">{cwtLead(r.wavelet)}</p>
           </div>
@@ -439,7 +452,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
           <summary>How to read a scalogram</summary>
           <div className="details-body">
             <p>Time runs left to right and cycle length (period) bottom to top, on the same 2–32 yr log scale as the spectrum above. Bright colours mark years when a cycle of that length was strong.</p>
-            <p>Areas inside the dashed contours exceed the 95% red-noise (AR(1)) level. The darkened cone of influence marks edge zones where the series ends distort long-period estimates; treat features there with caution.</p>
+            <p>Areas inside the {dashWord(contourStyle(style)).toLowerCase()} contours exceed the 95% red-noise (AR(1)) level. The darkened cone of influence marks edge zones where the series ends distort long-period estimates; treat features there with caution.</p>
             <p>The Global power panel averages the scalogram over time, which is comparable to the MESA spectrum.</p>
           </div>
         </details>
@@ -522,7 +535,7 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
           {failed.length === members.length && members.length ? 'No spectra could be computed.' : 'Computing spectra…'}
         </div>
       )}
-      <div className="inline-legend">Dashed lines = each station's 95% AR(1) red-noise significance · Log period axis (2–32 yr)</div>
+      <div className="inline-legend">{dashWord(seriesStyle(style, 'compareSig', '95% AR(1) level'))} lines = each station's 95% AR(1) red-noise significance · Log period axis (2–32 yr)</div>
       {ready.length > 0 && <p className="stat-lead">Peaks above the 95% level — {sig}.</p>}
       {failed.length > 0 && <p className="stat-cite">{failed.map((f) => `${f.st.name}: ${f.msg}`).join(' · ')}</p>}
       <p className="sec-note">Select a single station to see its wavelet scalogram.</p>

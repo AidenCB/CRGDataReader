@@ -71,7 +71,7 @@ function LayerChecks({ annual, trend, gauss, resid }: {
                 ? { layers: { ...layers, [name]: e.target.checked } }
                 : { compareLayers: { ...compareLayers, [name]: e.target.checked } } })} />
             <span className="swatch" aria-hidden="true" style={{
-              borderTopColor: item.color, borderTopWidth: item.width,
+              borderTopColor: item.color, borderTopWidth: Math.max(2.5, item.width),
               borderTopStyle: item.dash === 'dash' ? 'dashed' : item.dash === 'dot' ? 'dotted' : 'solid',
             }} />
             {name === 'resid' ? 'Residuals panel' : item.label}

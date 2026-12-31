@@ -1,4 +1,4 @@
-import type { PlotlyStatic } from 'plotly.js-cartesian-dist-min';
+import type { PlotFigure, PlotlyStatic } from 'plotly.js-cartesian-dist-min';
 import plexSans400 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?url';
 import plexSans600 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2?url';
 import plexMono400 from '@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2?url';
@@ -75,7 +75,7 @@ async function rasterize(svg: string, width: number, height: number, scale: numb
  */
 export async function downloadChartPng(
   Plotly: PlotlyStatic,
-  el: HTMLElement,
+  el: HTMLElement | PlotFigure,
   filename: string,
   size: { width: number; height: number },
   scale = 2,

@@ -97,3 +97,13 @@ it.each([
   expect(plotly.toImage).toHaveBeenCalledWith(expect.anything(), { format: 'svg', ...expected, imageDataOnly: true });
   expect(plotly.downloadImage).toHaveBeenCalledWith(expect.anything(), { format: 'png', ...expected, filename: 'file', scale: 2 });
 });
+
+it('exports the export figure, when there is one, instead of the drawn chart', async () => {
+  const ref = createRef<PlotHandle>();
+  const exportFigure = { data, layout: { title: 'full size' } };
+  render(<PlotlyChart ref={ref} data={data} layout={layout} height={300} ariaLabel="chart" exportFigure={exportFigure} />);
+  await waitFor(() => expect(plotly.react).toHaveBeenCalled());
+  await ref.current!.downloadPng('file');
+  expect(plotly.toImage).toHaveBeenCalledWith(exportFigure, expect.objectContaining({ width: 900, height: 300 }));
+  expect(plotly.downloadImage).toHaveBeenCalledWith(exportFigure, expect.objectContaining({ filename: 'file' }));
+});

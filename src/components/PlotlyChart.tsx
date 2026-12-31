@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import type { PlotData, PlotLayout, PlotlyStatic } from 'plotly.js-cartesian-dist-min';
+import type { PlotData, PlotFigure, PlotLayout, PlotlyStatic } from 'plotly.js-cartesian-dist-min';
 import { downloadChartPng } from '../lib/chartExport';
 
 let plotlyPromise: Promise<PlotlyStatic> | null = null;
@@ -32,6 +32,8 @@ interface Props {
   height: number | string;
   ariaLabel: string;
   className?: string;
+  /** Drawn for PNG export instead of the on-screen figure, when that one is fitted to a phone. */
+  exportFigure?: PlotFigure;
 }
 
 /** A draw that failed, with the inputs it was for. */
@@ -44,7 +46,7 @@ const FALLBACK_HEIGHT = 420;
 
 const CONFIG = { displayModeBar: false, responsive: true, displaylogo: false, scrollZoom: false };
 
-export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ data, layout, height, ariaLabel, className }, ref) {
+export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ data, layout, height, ariaLabel, className, exportFigure }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const failed = failure !== null;
@@ -56,7 +58,7 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
     async downloadPng(filename: string) {
       const Plotly = await loadPlotly();
       if (el.current) {
-        await downloadChartPng(Plotly, el.current, filename, {
+        await downloadChartPng(Plotly, exportFigure ?? el.current, filename, {
           width: Math.min(Math.max(el.current.clientWidth, 720), 1400),
           height: typeof height === 'number' ? height : el.current.clientHeight || FALLBACK_HEIGHT,
         });
