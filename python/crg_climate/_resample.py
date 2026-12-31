@@ -10,6 +10,9 @@ Two separate questions, answered separately:
   the observed one. All relabelings are used when there are few enough (exact), else a
   random sample of them (Monte Carlo): ``p = (1 + count) / (1 + permutation_n)``.
 
+A change in a *rate* is first divided by its standard error, because shuffled years mix the
+exposure of the two periods (see :mod:`crg_climate._studentize`).
+
 The share of bootstrap draws across zero is *not* used as a p-value. In a sparse record
 it is far too small: five years without an event always resample to exactly zero.
 
@@ -19,7 +22,8 @@ Both methods keep the days of a year together and treat years as independent.
 from __future__ import annotations
 
 from itertools import combinations
-from math import comb
+from math import comb, isfinite
+from numbers import Real
 from typing import Any, Dict, List, NamedTuple, Optional
 
 import numpy as np
@@ -36,11 +40,15 @@ MIN_SUPPORT_YEARS = 3
 MAX_DROPPED = 0.05
 
 
+def _is_whole(value: Any) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value == int(value)
+
+
 def check_resampling(bootstrap_n: Any, permutation_n: Any, seed: Any) -> None:
     for name, value in (("bootstrap_n", bootstrap_n), ("permutation_n", permutation_n)):
-        if value != int(value) or not 100 <= value <= MAX_RESAMPLES:
+        if not _is_whole(value) or not 100 <= value <= MAX_RESAMPLES:
             raise ValueError(f"{name} must be a whole number from 100 to {MAX_RESAMPLES}.")
-    if seed != int(seed) or seed < 0:
+    if not _is_whole(seed) or seed < 0:
         raise ValueError("seed must be a whole number of at least 0.")
 
 
@@ -87,9 +95,10 @@ def inference_method(samples: Optional[Resamples], bootstrap_n: int, permutation
 def permutation_p(observed: float, null: np.ndarray, exact: bool) -> float:
     """Two-sided p-value. A relabeling with an undefined statistic counts against significance."""
     size = np.abs(null)
-    defined = np.isfinite(size)
-    tolerance = 1e-9 * max(abs(observed), size[defined].max(initial=0.0))
-    count = int((~defined | (size >= abs(observed) - tolerance)).sum())
+    smaller = np.isfinite(size)
+    if np.isfinite(observed):  # an infinite statistic is larger than every finite one
+        smaller &= size < abs(observed) - 1e-9 * max(abs(observed), size[smaller].max(initial=0.0))
+    count = int((~smaller).sum())
     return count / size.size if exact else (1 + count) / (1 + size.size)
 
 

@@ -150,6 +150,9 @@ async def test_only_read_only_tools_are_exposed(client):
     assert {t.name for t in tools} == {"list_data_files", "inspect_file", "check_quality", "analyze_trend",
                                        "find_cycles", "analyze_spells", "analyze_air_mass", "compare_stations"}
     assert all(t.annotations.read_only_hint for t in tools)
+    for tool in tools:
+        if tool.name in {"analyze_spells", "analyze_air_mass"}:
+            assert "season" in tool.input_schema["properties"]["year_end"]["description"]
 
 
 @pytest.mark.anyio
@@ -325,6 +328,45 @@ async def test_spells_report_inference_and_the_calendar(tmp_path):
     assert {"expected_rate_calendar", "excess_over_calendar_ci95"} <= set(out["transitions"])
     text = [*out["summary"], *out["notes"], *(v for v in out["calendar_baseline"].values() if isinstance(v, str))]
     assert len(out["summary"]) == 5 and not any(line.endswith("…") for line in text)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("missing", [2003, 2006])
+async def test_transitions_keep_years_without_the_weather_target(tmp_path, missing):
+    start, end = date(2001, 1, 1), date(2006, 12, 31)
+    lines = station_csv("AAA", "ALPHA", start=start.year, end=end).splitlines()
+    for i in range(1, len(lines)):
+        day = start + timedelta(days=i - 1)
+        if day.year == missing and day.month in (6, 7, 8):
+            fields = lines[i].split(",")
+            fields[3] = ""
+            lines[i] = ",".join(fields)
+    (tmp_path / "rain.csv").write_text("\n".join(lines))
+    (tmp_path / "air.cal3").write_text(air_masses(start, end))
+    args = dict(file="rain.csv", air_mass_file="air.cal3", season="JJA", outcomes=["hot"], bootstrap_n=200)
+    async with Client(build_server(DataFolder(tmp_path)), raise_exceptions=True) as client:
+        wet = await ok(client, "analyze_spells", target="wet", **args)
+        mt = await ok(client, "analyze_spells", target="MT", **args)
+    assert wet["calendar_baseline"]["years"] == 5
+    assert wet["calendar_baseline"]["years_with_outcome_data"] == {"hot": 6}
+    assert wet["transitions"] == mt["transitions"]
+    assert wet["transitions"]["excess_over_calendar_ci95"]["hot"][0][0] is not None
+
+
+@pytest.mark.anyio
+async def test_sparse_spell_summary_keeps_the_whole_split(tmp_path):
+    (tmp_path / "long.csv").write_text(station_csv("AAA", "ALPHA", start=1948))
+    # One year with consecutive target days in each period, but complete classifications.
+    lines = air_masses(date(1948, 1, 1), date(2010, 3, 1)).splitlines()
+    (tmp_path / "rare.cal3").write_text("\n".join(
+        line if line[4:8] in ("1950", "2000") else line[:-2] + "20" for line in lines))
+    async with Client(build_server(DataFolder(tmp_path)), raise_exceptions=True) as client:
+        out = await ok(client, "analyze_spells", file="long.csv", air_mass_file="rare.cal3", target="MT",
+                       season="JJA", outcomes=["hot"], bootstrap_n=200, permutation_n=200)
+    split = next(line for line in out["summary"] if line.startswith("Expected share"))
+    assert "from both together" in split and split.count("permutation p") == 3 and split.endswith(").")
+    assert any("too few years" in line and "split" in line for line in out["summary"])
+    assert all(len(line) <= 300 and not line.endswith("…") for line in out["summary"])
 
 
 @pytest.mark.anyio

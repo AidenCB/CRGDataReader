@@ -71,6 +71,8 @@ SeasonArg = Annotated[Literal["Annual", "DJF", "MAM", "JJA", "SON"], Field(descr
     "Monthly files only. Needs 10 of 12 months, or all 3 of a season. DJF is labelled by the year of its January."))]
 YearStart = Annotated[Optional[Year], Field(description="First year. Default: start of the record.")]
 YearEnd = Annotated[Optional[Year], Field(description="Last year. Default: last complete year.")]
+SeasonYearEnd = Annotated[Optional[Year], Field(description=(
+    "Last year. Default: the last year whose chosen season (or whole year) every file covers to its end."))]
 Threshold = Annotated[Optional[float], Field(ge=-200, le=10_000, description=(
     "Temperature extremes use a percentile (default 95 for hot/warm_nights, 5 for cold_days/cold), "
     "or a temperature if threshold_kind is 'absolute'. heavy/storm5: an "
@@ -518,7 +520,7 @@ def build_server(folder: DataFolder) -> MCPServer:
         outcomes: Annotated[Optional[List[Condition]], Field(min_length=1, max_length=7, description=(
             "Weather to measure on each day of a spell. Default: warm_nights, hot and heavy."))] = None,
         year_start: YearStart = None,
-        year_end: YearEnd = None,
+        year_end: SeasonYearEnd = None,
         percentile: Annotated[float, Field(ge=50, lt=100, description=(
             "Cutoff for hot and warm_nights. cold_days and cold use 100 minus this."))] = 95,
         baseline_start: Baseline = None,
@@ -582,7 +584,7 @@ def build_server(folder: DataFolder) -> MCPServer:
             "Custom season instead of season, e.g. [5,6,7,8,9]. One running through New Year is labelled by the year of "
             "its January."))] = None,
         year_start: YearStart = None,
-        year_end: YearEnd = None,
+        year_end: SeasonYearEnd = None,
         threshold: Annotated[Optional[float], Field(ge=-200, le=10_000, description=(
             "Temperature outcomes: a percentile (default 95 for hot/warm_nights, 5 for cold_days/cold), or a temperature "
             "if threshold_kind is 'absolute'. heavy: this amount of rain or more, in the chosen units (default 1 in)."))] = None,

@@ -429,6 +429,29 @@ def test_p_values_are_calibrated_when_nothing_changed():
     assert false_alarms(30, 30, (15, 30), 0.2, "interaction") < 0.094
 
 
+@pytest.mark.parametrize("years,days,rate", [
+    ((30, 30), (10, 40), 0.2), ((5, 30), (15, 30), 0.2), ((5, 30), (10, 40), 0.2), ((5, 30), (40, 10), 0.2),
+    ((30, 5), (10, 40), 0.2), ((5, 5), (10, 40), 0.2), ((30, 30), (2, 20), 0.02)])
+def test_rate_p_values_are_calibrated_when_exposure_differs(years, days, rate):
+    """The chance of an extreme stays the same. Without studentizing, up to 28% of these looked significant."""
+    rng, trials, alarms = np.random.default_rng(12), 1000, 0
+    for seed in range(trials):
+        n0, n1 = (rng.poisson(d, y) for d, y in zip(days, years))
+        out = decompose_change(n0, rng.binomial(n0, rate), n1, rng.binomial(n1, rate), 100, seed, 200)
+        alarms += (out["within_type"]["p_value"] or 1) <= 0.05
+        assert out["interaction"]["p_value"] is None or out["interaction"]["p_value"] >= out["within_type"]["p_value"]
+    assert alarms / trials < 0.071  # three standard errors above 5%
+
+
+def test_a_real_change_in_the_rate_is_still_found():
+    rng, trials, found = np.random.default_rng(13), 200, 0
+    for seed in range(trials):
+        n0, n1 = rng.poisson(15, 30), rng.poisson(30, 30)
+        out = decompose_change(n0, rng.binomial(n0, 0.2), n1, rng.binomial(n1, 0.3), 100, seed, 200)
+        found += out["within_type"]["p_value"] <= 0.05
+    assert found / trials > 0.9
+
+
 def test_float_error_is_not_a_sign():
     days = [3, 6, 9, 12, 15, 21, 27, 33]
     out = decompose_change(days, [d / 3 for d in days], days[::-1], [d / 3 for d in days[::-1]])
@@ -480,6 +503,30 @@ def test_missing_weather_is_not_a_change_in_the_air_mass():
     _, other = make("2001-01-01", "2010-12-31", lambda d: "DT" if d.year > 2005 and d.day == 1 else "DM")
     absent = compute_air_mass(other, "DT", **options)["by_air_mass"]["DT"]["weather_coverage"]
     assert absent["early"]["status"] == "absent" and absent["early"]["coverage_pct"] is None and not absent["shift"]
+
+
+def test_unmeasured_weather_is_not_reported_as_no_extremes():
+    """Ten Moist Tropical days every summer. Rain is missing on them, and measured on all other days."""
+    def rain(first_measured):
+        return lambda d: None if d.month == 6 and d.day <= 10 and d.year < first_measured else 0.0
+
+    options = dict(columns=COLUMNS, outcome="heavy", season="JJA", early_period=[2001, 2005], late_period=[2006, 2010])
+    air_of = lambda d: "MT" if d.month == 6 and d.day <= 10 else "DM"  # noqa: E731
+    for first_measured, text in ((2011, "in either period"), (2006, "in the early period")):
+        rows, air = make("2001-01-01", "2010-12-31", air_of, PRCP=rain(first_measured))
+        out = compute_air_mass(air, "MT", rows=rows, **options)
+        assert out["by_air_mass"]["MT"]["weather_coverage"]["early"]["status"] == "no_weather"
+        assert not any(line.startswith("No heavy") or "a change of" in line for line in out["summary"])
+        assert f"Weather was not measured on any Moist Tropical day {text}" in out["summary"][1]
+    rows, air = make("2001-01-01", "2010-12-31", air_of, PRCP=rain(0))
+    assert "No heavy-rain days on Moist Tropical days in either period." in compute_air_mass(air, "MT", rows=rows, **options)["summary"]
+
+
+def test_positional_arguments_keep_their_order():
+    rows, air = make("2001-01-01", "2010-12-31", lambda d: "MT" if d.day % 2 else "DM", TMAX=lambda d: 80 + d.day % 7)
+    out = compute_air_mass(air, "MT", rows, COLUMNS, "hot", FIXED, "all", 2001, 2010, [2001, 2005], [2006, 2010], 100, 7,
+                           "imperial", "imperial", 0.8, False, "DATE")
+    assert (out["options"]["bootstrap_n"], out["options"]["seed"], out["options"]["permutation_n"]) == (100, 7, 2000)
 
 
 def test_early_and_late_periods():

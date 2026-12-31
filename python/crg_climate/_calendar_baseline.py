@@ -6,14 +6,16 @@ much of its observed rate that explains. For a day ``d`` in year ``y``:
 
 * **Calendar**: ``p(d)``, the outcome's rate over all measured days of the analysis
   period within 7 calendar days of ``d``, in every year.
-* **Calendar and year**: ``min(1, p(d) * F(y))``, where ``F(y)`` is the number of outcomes
-  in the year (or its season) divided by the sum of ``p`` over the same days. The year's
-  own level replaces any assumed trend, so nothing is fitted. A year's spells are part of
-  that level, which makes the excess over it conservative.
+* **Calendar and year**: ``min(1, p(d) * F(y))``. Choose the multiplier so the bounded
+  probabilities sum to the observed outcome count for that season-year. A year with an outcome
+  every day, or on none, is expected to have just that. Its own level replaces any assumed trend.
+  A year's spells are part of that level, which makes the excess over it conservative.
 
 The expected rate of a group is the mean over its days with a measured outcome, and the
-excess is observed minus expected. Intervals resample whole years and hold ``p``, ``F``
-and the cutoffs fixed.
+excess is observed minus expected. It describes the record. It is not what would have
+happened without the spells. Intervals resample whole years and work out ``p`` and ``F``
+again each time. The cutoffs are held fixed. A group with hardly any outcomes, or hardly any
+days without one, gets no interval, because its resamples barely vary.
 """
 
 from __future__ import annotations
@@ -23,12 +25,16 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._resample import MAX_DROPPED, MIN_YEARS, interval, year_counts
+from ._resample import MAX_DROPPED, MIN_SUPPORT_YEARS, MIN_YEARS, interval, year_counts
 from ._util import DailyCalendar, clean_float, days_in_year
 
 WINDOW_DAYS = 7
 _SLOTS = 366
 _DIGITS = 2
+#: An interval needs this many days with the outcome, and as many without it, in at least MIN_SUPPORT_YEARS years each.
+MIN_EVENTS = 5
+#: Resamples fitted at a time, which bounds the memory used.
+_CHUNK = 64
 #: Kinds of expected rate, as they are named in the output.
 KINDS = ("calendar", "calendar_year")
 
@@ -43,30 +49,35 @@ def calendar_slots(axis: DailyCalendar) -> np.ndarray:
     return slot + (~leap[which] & (slot >= 59))  # skip February 29
 
 
-def climatology(slot: np.ndarray, hit: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """Outcome rate for each slot from all days within ``WINDOW_DAYS`` of it, across New Year. NaN without days."""
-    def window_sum(days: np.ndarray) -> np.ndarray:
-        counts = np.bincount(slot[days], minlength=_SLOTS)
-        return np.convolve(np.r_[counts[-WINDOW_DAYS:], counts, counts[:WINDOW_DAYS]], np.ones(2 * WINDOW_DAYS + 1), "valid")
-
-    measured = window_sum(valid)
-    return np.divide(window_sum(valid & hit), measured, out=np.full(_SLOTS, np.nan), where=measured > 0)
+def _window_sum(counts: np.ndarray) -> np.ndarray:
+    """Sums over ``WINDOW_DAYS`` slots on either side (last axis), across New Year."""
+    wrapped = np.concatenate([counts[..., -WINDOW_DAYS:], counts, counts[..., :WINDOW_DAYS]], axis=-1)
+    total = np.cumsum(np.concatenate([np.zeros_like(wrapped[..., :1]), wrapped], axis=-1), axis=-1)
+    return total[..., 2 * WINDOW_DAYS + 1:] - total[..., :-2 * WINDOW_DAYS - 1]
 
 
-def expected_rates(slot: np.ndarray, hit: np.ndarray, valid: np.ndarray, pool: np.ndarray,
-                   period_year: np.ndarray) -> Tuple[np.ndarray, np.ndarray, int]:
-    """Both expected rates for each day, and how many days the cap at 100% affects.
+def _annual_scale(rate: np.ndarray, measured: np.ndarray, observed: np.ndarray) -> np.ndarray:
+    """Fit each row so sum(min(1, scale * rate)) equals the measured outcome count.
 
-    ``pool`` marks the days of the analysis period; ``period_year`` is 0 outside the season.
+    Every observed outcome contributes to its own calendar window, so at least
+    ``observed`` slots have positive rates. Once a slot reaches 1 it stays there.
+    Distribute the remaining count among the other slots in proportion to their rates.
     """
-    base = climatology(slot, hit, valid & pool)[slot]
-    inside = valid & (period_year > 0)
-    size = int(period_year.max()) + 1
-    observed = np.bincount(period_year[inside & hit], minlength=size)
-    usual = np.bincount(period_year[inside], weights=base[inside], minlength=size)
-    level = np.divide(observed, usual, out=np.zeros(size), where=usual > 0)
-    raw = base * level[period_year]
-    return base, np.minimum(raw, 1.0), int((inside & (raw > 1 + 1e-9)).sum())
+    scale = np.zeros(len(observed))
+    full = (observed > 0) & (observed == measured.sum(axis=1))
+    scale[full] = np.inf  # all measured rates in these rows are positive
+    rows = np.flatnonzero((observed > 0) & ~full)
+    p = np.where(measured[rows], rate[rows], 0)
+    remaining = observed[rows]
+    while rows.size:
+        scale[rows] = remaining / p.sum(axis=1)
+        capped = p * scale[rows, None] > 1
+        left = remaining - capped.sum(axis=1)
+        again = capped.any(axis=1) & (left > 0)
+        rows = rows[again]
+        remaining = left[again]
+        p = np.where(capped[again], 0, p[again])
+    return scale
 
 
 class _Group(NamedTuple):
@@ -76,44 +87,104 @@ class _Group(NamedTuple):
 
 
 class CalendarBaseline:
-    """Compares groups of days with what their dates, and their years, lead one to expect."""
+    """Compares groups of days with what their dates, and their years, lead one to expect.
 
-    def __init__(self, axis: DailyCalendar, period_year: np.ndarray, days: np.ndarray, y0: int, y1: int,
-                 bootstrap_n: int, seed: int):
-        self._slot = calendar_slots(axis)
-        self._pool = ((axis.year >= y0) & (axis.year <= y1)) | (period_year > 0)
-        self._period_year = period_year
-        self.years = np.unique(period_year[days])
-        self._row = np.searchsorted(self.years, period_year)
-        self._weights = (year_counts(self.years.size, bootstrap_n, np.random.default_rng([seed, 2]))
-                         if self.years.size >= MIN_YEARS else None)
+    ``period_year`` is the season's year for each day, and 0 outside the season. ``whole_year``
+    says that the season is the calendar year.
+    """
+
+    def __init__(self, axis: DailyCalendar, period_year: np.ndarray, bootstrap_n: int, seed: int, whole_year: bool = False):
+        self.slot = calendar_slots(axis)
+        self.period_year = period_year
+        #: The year whose data a day belongs to when rates and resamples are worked out. The days just before and
+        #: after a season go with it, since its own first and last days are compared with them.
+        self.pool_year = period_year.copy()
+        for k in range(1, (0 if whole_year else WINDOW_DAYS) + 1):
+            for into, source in ((slice(k, None), slice(None, -k)), (slice(None, -k), slice(k, None))):
+                free = self.pool_year[into] == 0
+                self.pool_year[into][free] = period_year[source][free]
+        self._bootstrap_n, self._seed = bootstrap_n, seed
+
+    def weights(self, years: int) -> Optional[np.ndarray]:
+        """How often each year is drawn in each resample. The same for every outcome measured in as many years."""
+        return year_counts(years, self._bootstrap_n, np.random.default_rng([self._seed, 2])) if years >= MIN_YEARS else None
 
     def outcome(self, hit: np.ndarray, valid: np.ndarray) -> "OutcomeBaseline":
         return OutcomeBaseline(self, hit & valid, valid)
 
 
 class OutcomeBaseline:
+    """Both expected rates of one outcome, for the record and for every resample of its years."""
+
     def __init__(self, base: CalendarBaseline, hit: np.ndarray, valid: np.ndarray):
-        self._base, self._valid = base, valid
-        calendar, with_year, self.capped = expected_rates(base._slot, hit, valid, base._pool, base._period_year)
-        self._values = {"observed": hit.astype(float), "calendar": calendar, "calendar_year": with_year}
+        self._valid, self._hit, self._slot = valid & (base.period_year > 0), hit, base.slot
+        pool = valid & (base.pool_year > 0)
+        #: Years in which the outcome was measured. Every day that counts is in one of them.
+        self.years = np.unique(base.pool_year[pool])
+        size = self.years.size
+        lookup = np.full(int(base.pool_year.max(initial=0)) + 1, -1)
+        lookup[self.years] = np.arange(size)
+        self._row = lookup[base.pool_year]
+
+        def table(days: np.ndarray) -> np.ndarray:
+            """Days per year (rows) and slot (columns)."""
+            return np.bincount(self._row[days] * _SLOTS + self._slot[days], minlength=size * _SLOTS).reshape(size, _SLOTS)
+
+        self._seen, self._hits = (_window_sum(table(days)).astype(float) for days in (pool, pool & hit))
+        self._measured = table(self._valid) > 0
+        self._observed = table(self._valid & hit).sum(axis=1)
+        self._used = np.flatnonzero(self._measured.any(axis=0))
+        rate, scale = self._fit(np.ones((1, size)))
+        #: Both expected rates for each day of the season with a measured outcome, else NaN.
+        self.calendar, self.calendar_year = (np.full(hit.size, np.nan) for _ in range(2))
+        d = self._valid
+        self.calendar[d] = rate[0, self._slot[d]]
+        self.calendar_year[d] = np.minimum(1, self.calendar[d] * scale[0, self._row[d]])
+        self._weights = base.weights(size)
+        self._draws: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+    def _fit(self, weights: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The calendar rate per slot, and the multiplier per year, with the years counted ``weights`` times (rows)."""
+        seen = weights @ self._seen
+        rate = np.divide(weights @ self._hits, seen, out=np.zeros_like(seen), where=seen > 0)
+        scale = np.zeros(weights.shape)
+        used = rate[:, self._used]
+        measured = self._measured[:, self._used]
+        for i in range(0, len(weights), _CHUNK):
+            draw, year = np.nonzero(weights[i:i + _CHUNK])
+            scale[i + draw, year] = _annual_scale(used[i + draw], measured[year], self._observed[year])
+        return rate, scale
 
     def group(self, days: np.ndarray) -> _Group:
-        """Rates of one group of days (all inside the season), and bootstrap draws of its excess."""
-        use = days & self._valid
-        row, size = self._base._row[use], self._base.years.size
-        count = np.bincount(row, minlength=size).astype(float)
-        sums = {k: np.bincount(row, weights=v[use], minlength=size) for k, v in self._values.items()}
-        n = count.sum()
-        rates = {k: 100 * v.sum() / n if n else None for k, v in sums.items()}
+        """Rates of one group of days (all inside the season), and bootstrap draws of its excess.
+
+        Every resample of the years works out both expected rates again. There are no draws unless the group has
+        days in enough years, and enough outcomes and days without one, each in enough years.
+        """
+        use = np.flatnonzero(days & self._valid)
+        hit, row = self._hit[use], self._row[use]
+        n = use.size
+        rates = {k: 100 * v[use].sum() / n if n else None for k, v in
+                 (("observed", self._hit), ("calendar", self.calendar), ("calendar_year", self.calendar_year))}
         draws: Dict[str, Optional[np.ndarray]] = dict.fromkeys(KINDS)
-        weights = self._base._weights
-        if weights is not None and (count > 0).sum() >= MIN_YEARS:
-            drawn = weights @ count
-            for kind in KINDS:
-                draws[kind] = 100 * np.divide(weights @ (sums["observed"] - sums[kind]), drawn,
-                                              out=np.full(drawn.size, np.nan), where=drawn > 0)
+        supported = all(kind.sum() >= MIN_EVENTS and np.unique(row[kind]).size >= MIN_SUPPORT_YEARS for kind in (hit, ~hit))
+        if self._weights is not None and supported and np.unique(row).size >= MIN_YEARS:
+            if self._draws is None:
+                self._draws = self._fit(self._weights)
+            draws = self._excess_draws(hit, row, self._slot[use])
         return _Group(n, rates, draws)
+
+    def _excess_draws(self, hit: np.ndarray, row: np.ndarray, slot: np.ndarray) -> Dict[str, np.ndarray]:
+        (rate, scale), size = self._draws, len(self._weights)
+        drawn, observed, *expected = (np.empty(size) for _ in range(2 + len(KINDS)))
+        step = max(1, 2_000_000 // hit.size)
+        for part in (slice(i, i + step) for i in range(0, size, step)):
+            weight, p = self._weights[part][:, row], rate[part][:, slot]
+            drawn[part], observed[part] = weight.sum(axis=1), weight @ hit
+            expected[0][part] = (weight * p).sum(axis=1)
+            expected[1][part] = (weight * np.minimum(1, p * scale[part][:, row])).sum(axis=1)
+        return {kind: 100 * np.divide(observed - e, drawn, out=np.full(size, np.nan), where=drawn > 0)
+                for kind, e in zip(KINDS, expected)}
 
 
 def _limits(draws: Optional[np.ndarray]) -> Optional[List[Optional[float]]]:

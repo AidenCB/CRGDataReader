@@ -1062,6 +1062,7 @@ def _parse_table(
     column_mapping: Optional[Dict[str, str]],
     repair_shifted_rows: bool,
     delimiter: str,
+    preserve_mixed_text: bool = False,
 ) -> Dict[str, Any]:
     file_warnings: List[str] = []
     #: Notes and row counts of an LCD export.
@@ -1156,7 +1157,7 @@ def _parse_table(
         rows = len(group)
         station = _build_table_station(
             names, group, kind, filename, None if key == "__single__" else key,
-            date_idx, date_order, group_repairs[key], len(groups) > 1, is_noaa, sentinels, period,
+            date_idx, date_order, group_repairs[key], len(groups) > 1, is_noaa, sentinels, period, preserve_mixed_text,
         )
         if lcd is not None:
             _finish_lcd(station, rows, lcd[0], lcd[1].get("" if key == "__single__" else key, {}))
@@ -1202,6 +1203,7 @@ def _dedupe_station_names(stations: List[Dict[str, Any]]) -> None:
 def _numeric_column(
     body: List[Tuple[int, List[str]]], ci: int, name: str, is_noaa: bool, sentinels: Sequence[float],
     dropped: set, cleanups: Dict[str, Any], first_seen: Dict[str, Dict[str, Tuple[int, int]]],
+    preserve_mixed_text: bool,
 ) -> Optional[List[Optional[float]]]:
     """Convert once while testing the 80% rule. Discard tentative cleanups for text."""
     upper = name.upper()
@@ -1230,6 +1232,8 @@ def _numeric_column(
         elif trace and raw.upper() == "T":
             values[i] = 0.0
             reason = "trace_values"
+        elif preserve_mixed_text:
+            return None
         else:
             invalid += 1
             reason = "non_numeric_values"
@@ -1265,6 +1269,7 @@ def _build_table_station(
     is_noaa: bool,
     sentinels: Sequence[float],
     period: str,
+    preserve_mixed_text: bool = False,
 ) -> Dict[str, Any]:
     warnings: List[str] = []
     cleanups: Dict[str, Any] = {
@@ -1304,7 +1309,7 @@ def _build_table_station(
             continue
         values = None
         if n not in text_cols:
-            values = _numeric_column(body, ci, n, is_noaa, sentinels, dropped, cleanups, first_seen)
+            values = _numeric_column(body, ci, n, is_noaa, sentinels, dropped, cleanups, first_seen, preserve_mixed_text)
         if values is not None:
             numeric_cols.add(n)
         else:
@@ -1499,6 +1504,7 @@ def parse_delimited_text(
     date_order: str = "mdy",
     column_mapping: Optional[Dict[str, str]] = None,
     repair_shifted_rows: bool = True,
+    preserve_mixed_text: bool = False,
 ) -> Dict[str, Any]:
     """Parse an uploaded text file into one or more station datasets.
 
@@ -1520,6 +1526,8 @@ def parse_delimited_text(
     repair_shifted_rows:
         When ``False``, shifted rows are still *reported* in ``repairs`` (with
         ``applied: False``) but left as read. The UI uses this to revert.
+    preserve_mixed_text:
+        Keep mixed label and code columns as text even when at least 80% of values are numeric.
 
     Returns
     -------
@@ -1553,7 +1561,7 @@ def parse_delimited_text(
             raise ValueError(f"{filename}: expected 'Year Value' or 'Year Baseline Residual' rows.")
 
     result = _parse_table(records, filename, format_mode, date_order, column_mapping,
-                          repair_shifted_rows, delim)
+                          repair_shifted_rows, delim, preserve_mixed_text)
     kinds = {s["kind"] for s in result["stations"]}
     fmt = kinds.pop() if len(kinds) == 1 else "mixed"
     return {
