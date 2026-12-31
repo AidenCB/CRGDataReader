@@ -252,6 +252,64 @@ class _Condition(NamedTuple):
     hit: np.ndarray
     valid: np.ndarray
     cutoff: Optional[Dict[str, Any]] = None
+    notes: Sequence[str] = ()
+
+
+def _known_classes(air_mass: Optional[Dict[str, Any]]) -> Tuple[Dict[int, str], List[str]]:
+    """Days with a known class, and the classes present, warm and moist first."""
+    known = {o: c for o, c in air_mass["days"].items() if c is not None} if air_mass else {}
+    found = set(known.values())
+    return known, [c for c in _CLASS_ORDER if c in found] + sorted(found - set(_CLASS_ORDER))
+
+
+def _shared_axis(cal: Optional[DailyCalendar], known: Dict[int, str]) -> DailyCalendar:
+    """One calendar covering both files, so neither record's end hides days in the other."""
+    span = [*(known and (min(known), max(known)))]
+    if cal is not None:
+        span += [cal.ordinal0, cal.ordinal0 + cal.year.size - 1]
+    return DailyCalendar([{"DATE": date.fromordinal(o).isoformat()} for o in (min(span), max(span))], variables=[])
+
+
+def _class_ids(axis: DailyCalendar, known: Dict[int, str], classes: Sequence[str]) -> np.ndarray:
+    """Index into ``classes`` for each day, or -1 where the class is unknown."""
+    out = np.full(axis.year.size, -1)
+    for o, c in known.items():
+        out[o - axis.ordinal0] = classes.index(c)
+    return out
+
+
+def _analysis_period(first: date, last: date, known: Dict[int, str], year_start: Optional[int],
+                     year_end: Optional[int]) -> Tuple[int, int]:
+    """The years asked for. By default, from the first year in both records to the last complete
+    year of the one spanning ``first`` to ``last``."""
+    y0, y1 = year_start, year_end
+    if y0 is None:
+        y0 = max([first.year] + ([date.fromordinal(min(known)).year] if known else []))
+    if y1 is None:
+        complete = last.year if (last.month, last.day) == (12, 31) else last.year - 1
+        y1 = min([max(complete, first.year)] + ([date.fromordinal(max(known)).year] if known else []))
+    y0, y1 = int(y0), int(y1)
+    if y1 < y0:
+        raise ValueError("year_end must be the same as or later than year_start."
+                         if year_start is not None or year_end is not None else
+                         "The station and air-mass files share no complete years.")
+    return y0, y1
+
+
+def _screen_years(valid: np.ndarray, period_year: np.ndarray, expected: Dict[int, int],
+                  min_valid_fraction: float) -> Tuple[List[int], List[Dict[str, Any]]]:
+    """Years with enough valid days, and why the others are left out. ``period_year`` is 0 outside the season."""
+    counts = np.bincount(period_year[valid], minlength=max(expected) + 1)
+    usable: List[int] = []
+    excluded: List[Dict[str, Any]] = []
+    for y, days in expected.items():
+        count = int(counts[y])
+        if count and count >= min_valid_fraction * days - 1e-9:
+            usable.append(y)
+        else:
+            reason = f"missing data ({count} of {days} days valid)" if count else "no data"
+            excluded.append({"year": y, "reason": reason, "valid_days": count, "expected_days": days})
+    return usable, excluded
 
 
 def _on_axis(cal: DailyCalendar, axis: DailyCalendar, values: np.ndarray) -> np.ndarray:
@@ -262,28 +320,30 @@ def _on_axis(cal: DailyCalendar, axis: DailyCalendar, values: np.ndarray) -> np.
 
 
 def _weather_condition(name: str, rows, columns, cal: DailyCalendar, axis: DailyCalendar, y0: int, y1: int,
-                       percentile: float, baseline: Optional[Tuple[int, int]], heavy_threshold: Any,
-                       rain_year_start: Optional[int], source_units: Any, display: str, min_valid_fraction: float,
-                       date_column: str) -> _Condition:
+                       temperature_threshold: Any, heavy_threshold: Any, rain_year_start: Optional[int],
+                       source_units: Any, display: str, min_valid_fraction: float, date_column: str) -> _Condition:
+    """Days meeting a weather condition. ``temperature_threshold`` is as in :func:`compute_annual_index`."""
     extreme = TEMPERATURE_EXTREMES.get(name)
     variable = extreme.variable if extreme else "PRCP"
     column = find_column(rows, variable)
     if column is None or column not in cal.values:
         raise ValueError(f"This station has no {variable} values.")
     values = _on_axis(cal, axis, cal.values[column])
+    notes: Sequence[str] = ()
     if extreme:
-        level = percentile if extreme.comparison == ">" else 100 - percentile
-        threshold: Dict[str, Any] = {"mode": "percentile", "value": level}
-        if baseline:
-            threshold["baseline"] = baseline
-        # The annual index owns the percentile rules, so both tools use the same cutoff.
-        cut = compute_annual_index(rows, columns, name, y0, y1, threshold, source_units, display, min_valid_fraction,
-                                   date_column=date_column, calendar=cal)["cutoff"]
+        # The annual index owns the threshold rules, so every tool uses the same cutoff.
+        index = compute_annual_index(rows, columns, name, y0, y1, temperature_threshold, source_units, display,
+                                     min_valid_fraction, date_column=date_column, calendar=cal)
+        cut, notes = index["cutoff"], index["notes"]
         hit = values > cut["source_value"] if extreme.comparison == ">" else values < cut["source_value"]
-        period = f"{baseline[0]}-{baseline[1]} baseline" if baseline else f"{y0}-{y1}"
-        why = f"{ordinal(level)} percentile, {period}"
+        baseline = cut["baseline"]
+        if cut["mode"] == "fixed":
+            why = "fixed cutoff"
+        else:
+            period = f"{baseline[0]}-{baseline[1]} baseline" if baseline else f"{y0}-{y1}"
+            why = f"{ordinal(cut['percentile'])} percentile, {period}"
         cutoff = {"variable": variable, "comparison": extreme.comparison, "value": cut["value"], "unit": cut["unit"],
-                  "percentile": level, "baseline": list(baseline) if baseline else None}
+                  "percentile": cut["percentile"], "baseline": baseline}
     else:
         unit = _precip_unit(display)
         if rain_year_start is not None:
@@ -302,7 +362,13 @@ def _weather_condition(name: str, rows, columns, cal: DailyCalendar, axis: Daily
         cutoff = {"variable": variable, "comparison": "<" if name == "dry" else ">=",
                   "value": clean_float(convert_precip(inches, "in", unit)), "unit": unit}
     cutoff = {"text": f"{variable} {cutoff['comparison']} {cutoff['value']:g} {cutoff['unit']} ({why})", **cutoff}
-    return _Condition(hit, np.isfinite(values), cutoff)
+    return _Condition(hit, np.isfinite(values), cutoff, notes)
+
+
+def _match_class(target: Any, classes: Sequence[str]) -> Optional[str]:
+    """The class in ``classes`` meant by a name, code or alias such as ``"Moist Tropical"``."""
+    wanted = _SSC_ALIASES.get(_key(target))
+    return next((c for c in classes if c == wanted or str(c).lower() == str(target).strip().lower()), None)
 
 
 def _resolve_target(target: Any, classes: Sequence[str]) -> Tuple[str, bool]:
@@ -311,14 +377,14 @@ def _resolve_target(target: Any, classes: Sequence[str]) -> Tuple[str, bool]:
     for name in WEATHER_CONDITIONS:
         if key == _key(name):
             return name, False
-    wanted = _SSC_ALIASES.get(key)
     if not classes:
+        wanted = _SSC_ALIASES.get(key)
         if wanted:
             raise ValueError(f"{wanted} is an air mass, so an air-mass file is needed.")
         raise ValueError(f"Unknown target. Without an air-mass file, use one of: {', '.join(WEATHER_CONDITIONS)}.")
-    for name in classes:
-        if name == wanted or str(name).lower() == str(target).strip().lower():
-            return name, True
+    match = _match_class(target, classes)
+    if match is not None:
+        return match, True
     raise ValueError(f"Unknown target. This air-mass file holds: {', '.join(classes)}. "
                      f"Weather targets are: {', '.join(WEATHER_CONDITIONS)}.")
 
@@ -392,8 +458,8 @@ def _windows(years: Sequence[int]) -> Optional[Dict[str, Tuple[int, int]]]:
 
 
 def _window_means(by_year: Dict[int, float], windows: Optional[Dict[str, Tuple[int, int]]]) -> Dict[str, Any]:
-    return {name: clean_float(np.mean([v for y, v in by_year.items() if a <= y <= b]), 4)
-            for name, (a, b) in (windows or {}).items()}
+    inside = {name: [v for y, v in by_year.items() if a <= y <= b] for name, (a, b) in (windows or {}).items()}
+    return {name: clean_float(np.mean(v), 4) if v else None for name, v in inside.items()}
 
 
 def _trend_summary(years: List[int], by_year: Dict[int, float],
@@ -534,29 +600,16 @@ def compute_spells(
     display = _system(display_units)
 
     cal = calendar if calendar is not None else DailyCalendar(rows, date_column=date_column)
-    known = {o: c for o, c in air_mass["days"].items() if c is not None} if air_mass else {}
-    found = set(known.values())
-    classes = [c for c in _CLASS_ORDER if c in found] + sorted(found - set(_CLASS_ORDER))
+    known, classes = _known_classes(air_mass)
     target, is_air_mass = _resolve_target(target, classes)
-
-    # One calendar covers both files, so neither record's end hides a run in the other.
-    span = [cal.ordinal0, cal.ordinal0 + cal.year.size - 1, *(known and (min(known), max(known)))]
-    axis = DailyCalendar([{"DATE": date.fromordinal(o).isoformat()} for o in (min(span), max(span))], variables=[])
-
-    y0, y1 = year_start, year_end
-    if y0 is None:
-        y0 = max([cal.first.year] + ([date.fromordinal(min(known)).year] if known else []))
-    if y1 is None:
-        complete = cal.last.year if (cal.last.month, cal.last.day) == (12, 31) else cal.last.year - 1
-        y1 = min([max(complete, cal.first.year)] + ([date.fromordinal(max(known)).year] if known else []))
-    y0, y1 = int(y0), int(y1)
-    if y1 < y0:
-        raise ValueError("year_end must be the same as or later than year_start."
-                         if year_start is not None or year_end is not None else
-                         "The station and air-mass files share no complete years.")
+    axis = _shared_axis(cal, known)
+    y0, y1 = _analysis_period(cal.first, cal.last, known, year_start, year_end)
 
     def condition(name: str) -> _Condition:
-        return _weather_condition(name, rows, columns, cal, axis, y0, y1, percentile, fixed, heavy_threshold,
+        extreme = TEMPERATURE_EXTREMES.get(name)
+        level = percentile if extreme is None or extreme.comparison == ">" else 100 - percentile
+        threshold = {"mode": "percentile", "value": level, **({"baseline": fixed} if fixed else {})}
+        return _weather_condition(name, rows, columns, cal, axis, y0, y1, threshold, heavy_threshold,
                                   rain_year_start, source_units, display, min_valid_fraction, date_column)
 
     measured: Dict[str, _Condition] = {}
@@ -569,9 +622,7 @@ def compute_spells(
     if not measured:
         raise ValueError("None of the outcomes can be measured. " + " ".join(dict.fromkeys(unavailable.values())))
 
-    class_id = np.full(axis.year.size, -1)  # -1 = no known class
-    for o, c in known.items():
-        class_id[o - axis.ordinal0] = classes.index(c)
+    class_id = _class_ids(axis, known, classes)
     if is_air_mass:
         state = _Condition(class_id == classes.index(target), class_id >= 0)
     else:
@@ -592,15 +643,7 @@ def compute_spells(
     lengths = spells.spell_length[starts]
     long_days = days & (spells.day_in >= min_length)
     years = list(range(y0, y1 + 1))
-    usable: List[int] = []
-    excluded: List[Dict[str, Any]] = []
-    for y in years:
-        count = int(valid[slices[y]].sum()) if y in slices else 0
-        if count and count >= min_valid_fraction * expected[y] - 1e-9:
-            usable.append(y)
-        else:
-            reason = f"missing data ({count} of {expected[y]} days valid)" if count else "no data"
-            excluded.append({"year": y, "reason": reason, "valid_days": count, "expected_days": expected[y]})
+    usable, excluded = _screen_years(valid, period_year, expected, min_valid_fraction)
     windows = _windows(usable)
 
     def per_year(where: np.ndarray) -> Dict[int, float]:

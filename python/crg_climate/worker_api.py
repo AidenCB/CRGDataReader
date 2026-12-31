@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import numpy as np
 
 from ._util import DailyCalendar, MonthlyCalendar, jsonable
+from .air_mass import compute_air_mass
 from .indices import ANNUAL_VARIABLES, compute_annual_index, compute_annual_variable, compute_monthly_index
 from .noaa import parse_delimited_text
 from .quality import BREAK_YEAR_TOLERANCE, compute_coverage, homogeneity_check
@@ -532,6 +533,12 @@ def api_cycles(p: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _require_daily(st: Dict[str, Any], who: str) -> None:
+    step = {"annual_series": "year", "noaa_monthly": "month"}.get(st.get("kind"))
+    if step:
+        raise ValueError(f"{who} daily data, but this file holds one value per {step}.")
+
+
 _SPELL_KEYS = ("season", "min_length", "outcomes", "year_start", "year_end", "percentile", "baseline",
                "heavy_threshold", "rain_year_start", "display_units", "min_valid_fraction", "include_annual_values")
 
@@ -544,10 +551,7 @@ def api_spells(p: Dict[str, Any]) -> Dict[str, Any]:
     rain_year_start?, display_units?, min_valid_fraction?,
     include_annual_values?}``. See :func:`crg_climate.spells.compute_spells`."""
     st = _station(p)
-    if st.get("kind") == "annual_series":
-        raise ValueError("Spells need daily data, but this file holds one value per year.")
-    if st.get("kind") == "noaa_monthly":
-        raise ValueError("Spells need daily data, but this file holds one value per month.")
+    _require_daily(st, "Spells need")
     if not p.get("target"):
         raise ValueError("Provide 'target'.")
     air_mass = None
@@ -561,6 +565,30 @@ def api_spells(p: Dict[str, Any]) -> Dict[str, Any]:
         **{k: p[k] for k in _SPELL_KEYS if p.get(k) is not None},
     )
     return {"station_id": st.get("id"), "station_name": st.get("name"), **result}
+
+
+_AIR_MASS_KEYS = ("target", "outcome", "threshold", "season", "year_start", "year_end", "early_period", "late_period",
+                  "bootstrap_n", "seed", "display_units", "min_valid_fraction", "include_annual_values")
+
+
+@_endpoint
+def api_air_mass(p: Dict[str, Any]) -> Dict[str, Any]:
+    """Yearly air-mass days and the extremes on them. Payload: ``{air_mass_text,
+    air_mass_filename?, station?|station_id?, target?, outcome?, threshold?,
+    season?, year_start?, year_end?, early_period?, late_period?, bootstrap_n?,
+    seed?, display_units?, min_valid_fraction?, include_annual_values?}``. The
+    station is only needed with an ``outcome``.
+    See :func:`crg_climate.air_mass.compute_air_mass`."""
+    if p.get("air_mass_text") is None:
+        raise ValueError("Provide 'air_mass_text'.")
+    st: Dict[str, Any] = _station(p) if p.get("station") or p.get("station_id") is not None else {}
+    options = {k: p[k] for k in _AIR_MASS_KEYS if p.get(k) is not None}
+    if st:
+        _require_daily(st, "Extremes by air mass need")
+        options.update(rows=st["rows"], columns=st["columns"], source_units=st.get("sourceUnits") or "imperial",
+                       date_column=st.get("dateColumn") or "DATE", calendar=_calendar(st))
+    air_mass = parse_air_mass_text(p["air_mass_text"], p.get("air_mass_filename") or "air masses")
+    return {"station_id": st.get("id"), "station_name": st.get("name"), **compute_air_mass(air_mass, **options)}
 
 
 @_endpoint

@@ -31,8 +31,9 @@ instrument changes can look like climate change. When you report a result, inclu
 baseline, the excluded years, and both p-values. significance uses the raw p-values; prefer significance_adjusted, \
 which accounts for autocorrelation between years.
 
-For runs of consecutive hot, dry or air-mass days, use analyze_spells. Daily air-mass files (.cal3) belong in its \
-air_mass_file, not in the other tools.
+For runs of consecutive hot, dry or air-mass days, use analyze_spells. For yearly counts of air-mass days, which air \
+masses bring the extremes, and why those extremes changed, use analyze_air_mass; report its confidence intervals with \
+any share. Daily air-mass files (.cal3) belong in the air_mass_file of these two tools, not in the others.
 
 Files can be daily (GHCN-Daily, Local Climatological Data), monthly (GSOM, homogenized GHCNm v4) or annual (GSOY). \
 inspect_file reports the kind. Monthly and annual files are analysed by column: pass column (default: default_column from \
@@ -237,6 +238,37 @@ def _identity(station: dict[str, Any]) -> dict[str, Any]:
             "code": station.get("stationCode"), "kind": station["kind"]}
 
 
+def _daily_threshold(
+    station: dict[str, Any], index: str, threshold: Optional[float], threshold_kind: str,
+    baseline_start: Optional[int], baseline_end: Optional[int], units: str,
+) -> Optional[dict[str, Any]]:
+    """The engine's threshold for a daily index, or ``None`` for its default amount of rain."""
+    extreme = TEMPERATURE_EXTREMES.get(index)
+    variable = extreme.variable if extreme else "PRCP"
+    if not any(c["name"].upper() == variable and c["observed"] for c in station["columns"]):
+        raise ToolError(f"This station has no {variable} values, which the '{index}' index needs.")
+    has_baseline = baseline_start is not None or baseline_end is not None
+    if not extreme:
+        if has_baseline:
+            raise ToolError("A baseline only applies to temperature percentiles.")
+        if threshold is None:
+            return None
+        if index in ("prcp", "dry", "wet"):
+            raise ToolError("Total precipitation has no threshold. Use 'heavy' to count wet days." if index == "prcp"
+                            else f"'{index}' has no threshold. Use 'heavy' to choose an amount.")
+        return {"value": threshold, "unit": "mm" if units == "metric" else "in"}
+    if threshold_kind == "absolute":
+        if threshold is None or has_baseline:
+            raise ToolError("An absolute threshold needs a temperature and no baseline.")
+        return {"mode": "fixed", "value": threshold, "unit": "°C" if units == "metric" else "°F"}
+    limit: dict[str, Any] = {"mode": "percentile", "value": extreme.percentile if threshold is None else threshold}
+    if has_baseline:
+        if baseline_start is None or baseline_end is None:
+            raise ToolError("Give both baseline_start and baseline_end.")
+        limit["baseline"] = [baseline_start, baseline_end]
+    return limit
+
+
 def _index_options(
     station: dict[str, Any], index: str, year_start: Optional[int], year_end: Optional[int],
     threshold: Optional[float], threshold_kind: str, baseline_start: Optional[int], baseline_end: Optional[int],
@@ -271,29 +303,10 @@ def _index_options(
     if column is not None:
         raise ToolError("column only applies to monthly and annual files. Choose an index for daily data.")
 
-    extreme = TEMPERATURE_EXTREMES.get(index)
-    variable = extreme.variable if extreme else "PRCP"
-    if not any(c["name"].upper() == variable and c["observed"] for c in station["columns"]):
-        raise ToolError(f"This station has no {variable} values, which the '{index}' index needs.")
     options["index_type"] = index
-    if extreme:
-        if threshold_kind == "absolute":
-            if threshold is None or has_baseline:
-                raise ToolError("An absolute threshold needs a temperature and no baseline.")
-            options["threshold"] = {"mode": "fixed", "value": threshold, "unit": "°C" if units == "metric" else "°F"}
-        else:
-            options["threshold"] = {"mode": "percentile", "value": extreme.percentile if threshold is None else threshold}
-            if has_baseline:
-                if baseline_start is None or baseline_end is None:
-                    raise ToolError("Give both baseline_start and baseline_end.")
-                options["threshold"]["baseline"] = [baseline_start, baseline_end]
-    else:
-        if has_baseline:
-            raise ToolError("A baseline only applies to temperature percentiles.")
-        if threshold is not None:
-            if index == "prcp":
-                raise ToolError("Total precipitation has no threshold. Use 'heavy' to count wet days.")
-            options["threshold"] = {"value": threshold, "unit": "mm" if units == "metric" else "in"}
+    limit = _daily_threshold(station, index, threshold, threshold_kind, baseline_start, baseline_end, units)
+    if limit is not None:
+        options["threshold"] = limit
     return options
 
 
@@ -536,6 +549,88 @@ def build_server(folder: DataFolder) -> MCPServer:
             result["air_mass"] = {"file": payload["air_mass_filename"], **result["air_mass"]}
         body = {k: v for k, v in result.items() if k not in ("station_id", "station_name")}
         return _clean(_short({"station": _identity(st), **body}))
+
+    @server.tool(annotations=read_only)
+    def analyze_air_mass(
+        air_mass_file: Annotated[FileName, Field(description=(
+            "Daily air masses: an SSC .cal3 file, or a table with DATE and AIR_MASS columns."))],
+        air_mass: Annotated[str, Field(min_length=1, max_length=60, description=(
+            "MT, DT, TR, MM, MP, DM, DP, a name such as 'Moist Tropical', or 'all'. Subtypes such as MT+ count within "
+            "their class."))] = "all",
+        file: Annotated[Optional[FileName], Field(description=(
+            "Daily weather for the same place. Only needed with an outcome."))] = None,
+        outcome: Annotated[Optional[Condition], Field(description=(
+            "Weather extreme to split by air mass. heavy is heavy rain. Leave out to only count air-mass days."))] = None,
+        station: StationName = None,
+        season: Annotated[Literal["all", "DJF", "MAM", "JJA", "SON"], Field(
+            description="DJF is labelled by the year of its January.")] = "all",
+        months: Annotated[Optional[List[Annotated[int, Field(ge=1, le=12)]]], Field(min_length=1, max_length=12, description=(
+            "Custom season instead of season, e.g. [5,6,7,8,9]. One running through New Year is labelled by the year of "
+            "its January."))] = None,
+        year_start: YearStart = None,
+        year_end: YearEnd = None,
+        threshold: Annotated[Optional[float], Field(ge=-200, le=10_000, description=(
+            "Temperature outcomes: a percentile (default 95 for hot/warm_nights, 5 for cold_days/cold), or a temperature "
+            "if threshold_kind is 'absolute'. heavy: this amount of rain or more, in the chosen units (default 1 in)."))] = None,
+        threshold_kind: ThresholdKind = "percentile",
+        baseline_start: Baseline = None,
+        baseline_end: Baseline = None,
+        baseline: Annotated[Optional[Literal["record"]], Field(description=(
+            "'record' takes the percentile from the station's whole record, instead of baseline_start and "
+            "baseline_end."))] = None,
+        early_period: Annotated[Optional[List[Year]], Field(min_length=2, max_length=2, description=(
+            "First and last year of the early period. Default: the first 30 years of a record of at least 60."))] = None,
+        late_period: Annotated[Optional[List[Year]], Field(min_length=2, max_length=2, description=(
+            "First and last year of the late period. Default: the last 30 years."))] = None,
+        bootstrap_n: Annotated[int, Field(ge=100, le=10_000, description="Resamples of whole years.")] = 2000,
+        seed: Annotated[int, Field(ge=0, le=2**32 - 1, description="The same seed gives the same intervals.")] = 0,
+        units: Units = "imperial",
+        include_annual_values: Annotated[bool, Field(description=(
+            "Also return every year's air-mass days, extremes, rate and share, with trend lines and 9-year "
+            "low-pass."))] = False,
+    ) -> dict[str, Any]:
+        """Count air-mass days per year, find which air masses bring the extremes, and split why those extremes changed.
+
+        With an outcome, the early-to-late change in extremes on an air mass is split into more days of it (frequency),
+        a higher chance of extremes on those days (within_type), and both together (interaction). Each part has a 95%
+        interval from resampling whole years. Do not quote shares when shares_reliable is false. Years with under 80%
+        valid days are excluded and listed.
+        """
+        if months is not None and season != "all":
+            raise ToolError("Give season or months, not both.")
+        payload: dict[str, Any] = {
+            "target": air_mass, "season": months or season, "year_start": year_start, "year_end": year_end,
+            "early_period": early_period, "late_period": late_period, "bootstrap_n": bootstrap_n, "seed": seed,
+            "display_units": units, "include_annual_values": include_annual_values,
+        }
+        has_baseline = baseline_start is not None or baseline_end is not None
+        st = None
+        if outcome is None:
+            if file is not None or station is not None:
+                raise ToolError("Choose an outcome to use a weather file, or leave file and station out.")
+            if threshold is not None or has_baseline or baseline is not None:
+                raise ToolError("A threshold or baseline needs an outcome.")
+        else:
+            if file is None:
+                raise ToolError("An outcome needs a daily weather file.")
+            st = engine.station(file, station)
+            payload.update(station=st, outcome=outcome)
+            if _group(st) == "daily":  # the engine explains why other files cannot be used
+                limit = _daily_threshold(st, outcome, threshold, threshold_kind, baseline_start, baseline_end, units)
+                if baseline is not None:
+                    if has_baseline or limit is None or limit.get("mode") != "percentile":
+                        raise ToolError("baseline='record' needs a temperature percentile and no baseline_start or "
+                                        "baseline_end.")
+                    limit["baseline"] = baseline
+                payload["threshold"] = limit
+        payload["air_mass_text"], payload["air_mass_filename"], _ = engine.read(air_mass_file)
+        result = engine.call("api_air_mass", payload)
+        for part in result["coverage"].values():
+            part["excluded_years"] = _excluded(part["excluded_years"])
+            part["years_missing_whole_months"] = _month_gaps(part.pop("missing_months"))
+        result["air_mass_file"] = {"file": payload["air_mass_filename"], **result["air_mass_file"]}
+        body = {k: v for k, v in result.items() if k not in ("station_id", "station_name")}
+        return _clean(_short({"station": st and _identity(st), **body}))
 
     @server.tool(annotations=read_only)
     def compare_stations(

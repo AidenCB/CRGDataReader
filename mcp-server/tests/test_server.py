@@ -148,7 +148,7 @@ def test_unsafe_roots_are_refused(root):
 async def test_only_read_only_tools_are_exposed(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == {"list_data_files", "inspect_file", "check_quality", "analyze_trend",
-                                       "find_cycles", "analyze_spells", "compare_stations"}
+                                       "find_cycles", "analyze_spells", "analyze_air_mass", "compare_stations"}
     assert all(t.annotations.read_only_hint for t in tools)
 
 
@@ -168,6 +168,7 @@ async def test_tools_write_nothing_and_use_no_network(client, data, monkeypatch)
     await ok(client, "check_quality", file="alpha.csv", reference_files=["sub/beta.csv"])
     await ok(client, "find_cycles", file="annual.txt")
     await ok(client, "analyze_spells", file="alpha.csv", target="MT", air_mass_file="sub/alpha.cal3")
+    await ok(client, "analyze_air_mass", file="alpha.csv", outcome="hot", air_mass_file="sub/alpha.cal3")
     await ok(client, "compare_stations", files=["both.csv"])
     assert snapshot() == before
 
@@ -332,6 +333,82 @@ async def test_bad_spell_requests_get_a_clear_error(client, args, message):
     assert message in text and SECRET not in text
 
 
+@pytest.mark.anyio
+async def test_air_mass_days_without_weather(client):
+    out = await ok(client, "analyze_air_mass", air_mass_file="sub/alpha.cal3", include_annual_values=True)
+    assert out["station"] is None and out["air_mass_file"]["file"] == "sub/alpha.cal3"
+    assert out["options"]["period"] == [1981, 2011]
+    assert list(out["by_air_mass"]) == ["MT", "DP"]
+    assert out["coverage"]["air_mass"] == {"years_used": 31, "excluded_years": [], "years_missing_whole_months": []}
+    # Five of every eight days are Moist Tropical, two Dry Polar and one missing.
+    assert out["by_air_mass"]["MT"]["days_per_year"]["pct_of_known_days"] == pytest.approx(500 / 7, abs=0.02)
+    annual = out["by_air_mass"]["MT"]["annual"]
+    assert annual["columns"] == ["year", "days", "days_trend_line", "days_smooth"]
+    assert len(annual["rows"]) == 31 and all(227 <= r[1] <= 230 for r in annual["rows"])
+    assert out["periods"] is None and "cutoff" not in out
+
+
+@pytest.mark.anyio
+async def test_extremes_by_air_mass_match_the_annual_index(client):
+    baseline = {"baseline_start": 1981, "baseline_end": 1990}
+    args = dict(file="alpha.csv", air_mass_file="sub/alpha.cal3", outcome="warm_nights", early_period=[1981, 1990],
+                late_period=[2000, 2009], bootstrap_n=300, **baseline)
+    out = await ok(client, "analyze_air_mass", **args)
+    index = await ok(client, "analyze_trend", file="alpha.csv", index="warm_nights", year_start=1981, **baseline)
+    assert out["cutoff"]["value"] == index["index"]["cutoff"]["value"]
+    assert out["options"]["period"] == [1981, 2009]
+    total = out["all_extremes_per_year"]
+    assert total["total"] == sum(c["extremes_per_year"]["total"] for c in out["by_air_mass"].values())
+    assert total["total"] + total["left_out_without_air_mass"] == round(index["mean"] * index["index"]["years_used"])
+    split = out["by_air_mass"]["MT"]["decomposition"]
+    assert sum(split[k]["change"] for k in ("frequency", "within_type", "interaction")) == pytest.approx(
+        split["total_change"]["change"], abs=1e-3)
+    assert split["total_change"]["ci95"][0] > 0  # the test station warms
+    assert "annual" not in out["by_air_mass"]["MT"]
+    assert out["summary"] and all(len(line) <= 300 and not line.endswith("…") for line in out["summary"])
+
+    assert await ok(client, "analyze_air_mass", **args) == out  # same seed
+    one = await ok(client, "analyze_air_mass", **args, air_mass="Moist Tropical")
+    assert one["by_air_mass"] == {"MT": out["by_air_mass"]["MT"]}
+
+
+@pytest.mark.anyio
+async def test_air_mass_thresholds_and_months(client):
+    async def run(**args):
+        return await ok(client, "analyze_air_mass", file="alpha.csv", air_mass_file="sub/alpha.cal3", air_mass="MT", **args)
+
+    record = await run(outcome="hot", baseline="record")
+    assert record["cutoff"]["baseline"] == [1980, 2010]
+    fixed = await run(outcome="hot", threshold=30, threshold_kind="absolute", units="metric", months=[11, 12, 1, 2])
+    assert (fixed["cutoff"]["value"], fixed["cutoff"]["unit"], fixed["options"]["season"]) == (30, "°C", "custom")
+    assert (await run(outcome="heavy"))["cutoff"]["text"] == "PRCP >= 1 in (heavy rain)"
+    assert (await run(outcome="heavy", threshold=20, units="metric"))["cutoff"]["value"] == 20
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("args,message", [
+    ({"air_mass": "DT"}, "one of: MT, DP"),
+    ({"outcome": "hot"}, "needs a daily weather file"),
+    ({"file": "alpha.csv"}, "Choose an outcome"),
+    ({"threshold": 90}, "needs an outcome"),
+    ({"air_mass_file": "../secret.cal3"}, "not inside"),
+    ({"air_mass_file": "sub/beta.csv"}, "No air-mass column"),
+    ({"season": "JJA", "months": [6]}, "not both"),
+    ({"months": [13]}, "months"),
+    ({"early_period": [1981, 1990]}, "both early_period and late_period"),
+    ({"early_period": [1981, 1995], "late_period": [1990, 2009]}, "must end before"),
+    ({"file": "alpha.csv", "outcome": "hot", "baseline_start": 1981}, "both baseline_start"),
+    ({"file": "alpha.csv", "outcome": "hot", "baseline_start": 1981, "baseline_end": 1990, "baseline": "record"}, "record"),
+    ({"file": "alpha.csv", "outcome": "heavy", "baseline": "record"}, "record"),
+    ({"file": "alpha.csv", "outcome": "dry", "threshold": 1}, "no threshold"),
+    ({"file": "annual.txt", "outcome": "hot"}, "daily data"),
+    ({"bootstrap_n": 10**9}, "bootstrap_n"),
+])
+async def test_bad_air_mass_requests_get_a_clear_error(client, args, message):
+    text = await refused(client, "analyze_air_mass", **{"air_mass_file": "sub/alpha.cal3", **args})
+    assert message in text and SECRET not in text and "Traceback" not in text
+
+
 # --- monthly, annual summary and LCD files ---------------------------------
 
 
@@ -361,6 +438,7 @@ def summaries(tmp_path_factory) -> Path:
         lines += [f"725,{day}T00:51:00,FM-15,40,,", f"725,{day}T23:59:00,SOD  ,,{50 + day.month * 3}s,T"]
         day += timedelta(days=1)
     (root / "lcd.csv").write_text("\n".join(lines) + "\n")
+    (root / "days.cal3").write_text(air_masses())
     (root / "daily.csv").write_text(station_csv("USW00000001", "ALPHA AIRPORT, NY US"))
     return root
 
@@ -420,6 +498,10 @@ async def test_annual_summary_and_lcd_files(summary_client):
     ("check_quality", {"file": "daily.csv", "column": "TMAX"}, "only applies to monthly"),
     ("compare_stations", {"files": ["gsom.csv", "daily.csv"]}, "found 1 daily, 1 monthly"),
     ("analyze_spells", {"file": "ghcnm.csv", "station": "US1", "target": "hot"}, "one value per month"),
+    ("analyze_air_mass", {"file": "ghcnm.csv", "station": "US1", "outcome": "hot", "air_mass_file": "days.cal3"},
+     "one value per month"),
+    ("analyze_air_mass", {"file": "gsoy.csv", "station": "US1", "outcome": "hot", "air_mass_file": "days.cal3"},
+     "one value per year"),
 ])
 async def test_bad_summary_requests_get_a_clear_error(summary_client, tool, args, message):
     assert message in await refused(summary_client, tool, **args)

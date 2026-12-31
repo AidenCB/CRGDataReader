@@ -51,7 +51,7 @@ python3 scripts/fetch_ghcnd.py USW00094728 USW00014732 --start 1980 --end 2010 -
 
 ## Use from AI agents (MCP)
 
-`mcp-server/` lets an AI agent run the same climate engine as the website, without opening the website. It is a local [MCP](https://modelcontextprotocol.io) server with seven read-only tools:
+`mcp-server/` lets an AI agent run the same climate engine as the website, without opening the website. It is a local [MCP](https://modelcontextprotocol.io) server with eight read-only tools:
 
 | Tool | What it does |
 |---|---|
@@ -61,11 +61,14 @@ python3 scripts/fetch_ghcnd.py USW00094728 USW00014732 --start 1980 --end 2010 -
 | `analyze_trend` | Hot days, cold days, rain and storm indices, or any column of a monthly or annual file, with linear and Mann-Kendall trends |
 | `find_cycles` | MESA and wavelet cycles |
 | `analyze_spells` | Runs of consecutive hot, dry or air-mass days: trends, persistence, and extremes by day in the run |
+| `analyze_air_mass` | Yearly days of each air mass, which air masses bring the extremes, and why those extremes changed |
 | `compare_stations` | One index or column across several stations over their shared years |
 
 Hot and cold day cutoffs can use a fixed reference period (for example 1981–2010). Monthly and annual files are analyzed by `column`, with an optional `season` for monthly files. Values are used as recorded: the tools detect equipment changes but do not correct for them. For adjusted temperatures, use a homogenized GHCNm v4 file. Excel files work only on the website.
 
 `analyze_spells` works on weather alone, or with daily air masses from a [Spatial Synoptic Classification](https://sheridan.geog.kent.edu/ssc.html) `.cal3` file or a table with `DATE` and `AIR_MASS` columns. A missing day always ends a run.
+
+`analyze_air_mass` needs such an air-mass file, and daily weather too if you choose an `outcome` such as `warm_nights` or `heavy`. For each air mass it gives yearly days, extremes and extremes per air-mass day, each with trends. It then splits the change in extremes between an early and a late period (by default the first and last 30 years) into three parts that add up to the total: the number of days of the air mass, the chance of extremes on those days, and both together. The 95% intervals come from resampling whole years, and a split too uncertain to rely on is flagged.
 
 ### Setup
 
