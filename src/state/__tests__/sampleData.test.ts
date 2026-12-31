@@ -52,15 +52,17 @@ describe('loading the sample stations', () => {
 
 describe('the bundled NOAA files', () => {
   it.each([
-    ['Philadelphia_USW00013739', '1940-07-01', 30_704], // NOAA has no rows for 1945-06-23 to 1945-11-30
-    ['LaGuardia_USW00014732', '1940-01-01', 31_047],
-    ['Newark_USW00014734', '1940-01-01', 31_047],
-  ])('%s holds ordered daily rows from %s through 2024', (file, first, count) => {
+    ['Philadelphia_USW00013739', '1940-07-01', 31_430], // NOAA has no rows for 1945-06-23 to 1945-11-30
+    ['LaGuardia_USW00014732', '1940-01-01', 31_773],
+    ['Newark_USW00014734', '1940-01-01', 31_773],
+  ])('%s holds ordered daily rows from %s through 2026-12-27', (file, first, count) => {
     const [header, ...rows] = gunzipSync(readFileSync(`public/samples/${file}.csv.gz`)).toString('utf8').trimEnd().split('\n');
     expect(header).toBe(HEADER);
     expect(rows.every((r) => r.startsWith(`"${file.split('_')[1]}","`))).toBe(true);
     const dates = rows.map((r) => /"(\d{4}-\d\d-\d\d)"/.exec(r)![1]);
-    expect([dates[0], dates.at(-1), dates.length]).toEqual([first, '2024-12-31', count]);
+    expect([dates[0], dates.at(-1), dates.length]).toEqual([first, '2026-12-27', count]);
     expect(dates.every((d, i) => i === 0 || d > dates[i - 1])).toBe(true);
+    expect(dates.filter((d) => d.startsWith('2025-'))).toHaveLength(365);
+    expect(dates.filter((d) => d.startsWith('2026-'))).toHaveLength(361);
   });
 });

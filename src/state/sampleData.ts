@@ -1,11 +1,11 @@
-// Built-in sample stations: real daily observations, 1940-2024 (°F, inches).
+// Built-in sample stations: real daily observations, 1940-2026 (°F, inches).
 //
 // Source: NOAA National Centers for Environmental Information (NCEI), Global
 // Historical Climatology Network - Daily (GHCN-Daily), public domain. Each file
 // in public/samples/ is NOAA's own "daily-summaries" CSV, gzipped and otherwise
 // unmodified, so NOAA's gaps are still there and the values are not homogenized:
 //   https://www.ncei.noaa.gov/access/services/data/v1?dataset=daily-summaries
-//     &stations=<code>&startDate=1940-01-01&endDate=2024-12-31
+//     &stations=<code>&startDate=1940-01-01&endDate=2026-12-27
 //     &dataTypes=PRCP,SNOW,SNWD,TAVG,TMAX,TMIN
 //     &units=standard&includeStationName=true&format=csv
 // Philadelphia's airport record starts on 1940-07-01.
