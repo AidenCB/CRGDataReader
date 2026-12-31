@@ -49,11 +49,17 @@ export function extremeThreshold(it: ExtremeType, s: Settings) {
   return percentile;
 }
 
+/** A typed cutoff with every decimal it was entered with and no float noise: 90.04, 90.1, -5. */
+function enteredNumber(v: number): string {
+  return String(Number(v.toPrecision(12)));
+}
+
 /** ">90°F", ">95th, full record" or ">95th, 1981–2010": the active definition, before any result. */
 export function extremeCutoffShort(it: ExtremeType, s: Settings): string {
   const { comparison } = EXTREMES[it];
   const e = s.extremes;
-  if (e.mode === 'fixed') return `${comparison}${tidy(thresholdDisplay(e.fixed[it], s.units), 1)}${tempUnit(s.units)}`;
+  // A fixed cutoff is shown as entered, in its own unit, so distinct cutoffs never share a label.
+  if (e.mode === 'fixed') return `${comparison}${enteredNumber(e.fixed[it].value)}${e.fixed[it].unit}`;
   const base = e.baseline === 'record' ? ', full record'
     : e.baseline === 'custom' ? `, ${e.baselineYears.start}${EN_DASH}${e.baselineYears.end}` : '';
   return `${comparison}${ordinal(s.thresholds[it])}${base}`;
@@ -61,7 +67,8 @@ export function extremeCutoffShort(it: ExtremeType, s: Settings): string {
 
 /** A sentence on where a temperature-extreme cutoff came from, from the engine's result. */
 export function extremeCutoffNote(variable: string, cutoff: IndexCutoff, yearStart: number, yearEnd: number): string {
-  const level = `${variable} ${cutoff.comparison ?? ''} ${fmtNum(cutoff.value, 1)}${cutoff.unit ?? ''}`;
+  const value = cutoff.mode === 'fixed' && typeof cutoff.value === 'number' ? tidy(cutoff.value, 4) : fmtNum(cutoff.value, 1);
+  const level = `${variable} ${cutoff.comparison ?? ''} ${value}${cutoff.unit ?? ''}`;
   if (cutoff.mode === 'fixed') return `Counts days with ${level}, a fixed cutoff that does not depend on the years analyzed.`;
   const pct = `the ${ordinal(cutoff.percentile ?? 0)} percentile`;
   const [b0, b1] = cutoff.baseline ?? [yearStart, yearEnd];
@@ -80,10 +87,10 @@ export function extremeCompareNote(it: ExtremeType, s: Settings): string {
   return `${pct} of each station's common-period days`;
 }
 
-/** A file-name tag for a non-default cutoff: "fixed90F", "p5_record", "p95_1981-2010"; empty otherwise. */
+/** A file-name tag for a non-default cutoff: "fixed90F", "fixed90.04F", "p5_record", "p95_1981-2010"; empty otherwise. */
 export function extremeFileTag(it: ExtremeType, s: Settings): string {
   const e = s.extremes;
-  if (e.mode === 'fixed') return `fixed${tidy(thresholdDisplay(e.fixed[it], s.units), 1)}${s.units === 'metric' ? 'C' : 'F'}`;
+  if (e.mode === 'fixed') return `fixed${enteredNumber(e.fixed[it].value)}${e.fixed[it].unit === '°C' ? 'C' : 'F'}`;
   if (e.baseline === 'record') return `p${tidy(s.thresholds[it])}_record`;
   if (e.baseline === 'custom') return `p${tidy(s.thresholds[it])}_${e.baselineYears.start}-${e.baselineYears.end}`;
   return '';

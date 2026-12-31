@@ -75,9 +75,21 @@ function lineCount(text: string): number {
   return n;
 }
 
+/** Rows read to tell a sheet's kind: enough for the engine's monthly test (12 first-of-month dates). */
+const SAMPLE_ROWS = 24;
+const FIRST_OF_MONTH = /^\d{4}-\d{2}-01(?:[T ].*)?$/;
+
+/**
+ * The engine reads a DATE column as monthly when at least 12 dates are all the first of a month
+ * and span more than one month: Excel stores a typed "1950-01" as 1950-01-01.
+ */
+function firstOfMonthDates(dates: string[]): boolean {
+  return dates.length >= 12 && dates.every((d) => FIRST_OF_MONTH.test(d)) && new Set(dates.map((d) => d.slice(5, 7))).size > 1;
+}
+
 /** Recognize NOAA daily or monthly data, a two-column annual series, or anything else. */
 export function describeSheet(sheet: WorkbookSheet): SheetSummary {
-  const head = sheet.csv.slice(0, 64 * 1024).split('\n', 7).map((l) => l.replace(/\r$/, ''));
+  const head = sheet.csv.slice(0, 64 * 1024).split('\n', SAMPLE_ROWS + 1).map((l) => l.replace(/\r$/, ''));
   const first = cells(head[0] ?? '');
   const total = lineCount(sheet.csv);
   const header = first.map((c) => c.toUpperCase());
@@ -89,10 +101,12 @@ export function describeSheet(sheet: WorkbookSheet): SheetSummary {
 
   const dateAt = header.indexOf('DATE');
   if (dateAt >= 0 && body.length) {
-    const date = body[0][dateAt] ?? '';
+    const dates = body.map((r) => r[dateAt] ?? '').filter(Boolean);
+    const date = dates[0] ?? '';
     const weather = WEATHER.some((v) => header.includes(v)) || header.includes('STATION');
+    const monthly = /^\d{4}-\d{2}$/.test(date) || firstOfMonthDates(dates);
+    if (monthly) return summary('monthly', weather ? 'NOAA monthly data' : 'Monthly table');
     if (/^\d{4}-\d{2}-\d{2}/.test(date)) return summary('daily', weather ? 'NOAA daily data' : 'Daily table');
-    if (/^\d{4}-\d{2}$/.test(date)) return summary('monthly', weather ? 'NOAA monthly data' : 'Monthly table');
   }
   // One row per year: the first column holds distinct, increasing years.
   const years = body.map((r) => r[0]).filter((c) => YEAR.test(c ?? '')).map(Number);

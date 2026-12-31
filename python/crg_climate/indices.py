@@ -128,6 +128,19 @@ def convert_temperature(x: Any, from_unit: str, to_unit: str) -> Any:
     raise ValueError(f"Unknown temperature units {from_unit!r} -> {to_unit!r}")
 
 
+# A converted fixed cutoff carries float error (32.9 °F -> 0.49999999999999994 °C) that a strict
+# > or < would treat as real, so 0.5 °C days would count as above it. Stations record to 0.1 °C
+# or 1 °F at best, so rounding the converted cutoff to 6 decimals removes the error and nothing else.
+_CUTOFF_DECIMALS = 6
+
+
+def _fixed_cutoff(value: float, from_unit: str, to_unit: str) -> float:
+    """A fixed cutoff in the data's unit, free of conversion error."""
+    if from_unit == to_unit:
+        return float(value)
+    return round(float(_convert_custom(value, from_unit, to_unit)), _CUTOFF_DECIMALS)
+
+
 def convert_precip(x: Any, from_unit: str, to_unit: str) -> Any:
     """Convert inches <-> millimetres (exact factor 25.4, no rounding)."""
     if from_unit == to_unit:
@@ -347,7 +360,7 @@ def _custom_values(spec, variable, arr, years, eligible, src, disp, notes):
         notes.append(f"The {ordinal(number)} percentile uses {pool.size} valid daily observations "
                      "from eligible periods at this station.")
     elif mode == "fixed":
-        cut = _convert_custom(number, threshold.get("unit") or disp, src)
+        cut = _fixed_cutoff(number, threshold.get("unit") or disp, src)
     else:
         raise ValueError("Choose a fixed threshold or a percentile.")
     shown = _convert_custom(cut, src, disp)
@@ -667,10 +680,17 @@ def compute_annual_index(
             source = {"record": "full record", "years": "baseline"}.get(baseline_kind, "eligible years")
             notes.append(f"Cutoff is the {ordinal(t['value'])} percentile of {pool.size} daily {variable} values "
                          f"from the {source} ({p0}-{p1}).")
+            baseline_available = None
             if "baseline" in t and (p0 < cal.first.year or p1 > cal.last.year):
-                notes.append(f"The record ({cal.first.year}-{cal.last.year}) does not cover the whole baseline.")
+                # The cutoff still comes from the years the record has; say which, so a lone
+                # covered year is not mistaken for a full reference period.
+                have = [y for y, seg in pool_slices.items() if np.isfinite(arr[seg]).any()]
+                baseline_available = [min(have), max(have)]
+                span = f"{have[0]}" if len(have) == 1 else f"{min(have)}-{max(have)}"
+                notes.append(f"The record ({cal.first.year}-{cal.last.year}) does not cover the whole "
+                             f"{p0}-{p1} baseline; the cutoff uses daily values from {span} only.")
         else:
-            cut_src = float(convert_temperature(t["value"], t["unit"], src_t))
+            cut_src = _fixed_cutoff(t["value"], t["unit"], src_t)
         cut_disp = float(convert_temperature(cut_src, src_t, disp_t))
         cutoff = {
             "mode": t["mode"], "percentile": t["value"] if t["mode"] == "percentile" else None,
@@ -681,6 +701,8 @@ def compute_annual_index(
         }
         if t["mode"] == "percentile":
             cutoff["baseline_kind"] = baseline_kind
+            # [first, last] baseline years with data, only when the record misses part of the baseline.
+            cutoff["baseline_available"] = baseline_available
         for y in years:
             if not year_ok[y]:
                 values.append(None)

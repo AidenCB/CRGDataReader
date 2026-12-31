@@ -92,6 +92,7 @@ function fixture(fn: string, p: Record<string, unknown>) {
         station_id, index_type: it, label: 'Compared', n: 12, slope_per_decade: 2 - i, unit: 'days',
         linear_p: 0.01, linear_p_adjusted: 0.02, mk_p: 0.03, mk_p_modified: 0.09, significance: '**', significance_adjusted: '†',
         missing_months: station_id === 'B' ? [{ year: 2001, months: [12, 1, 2] }] : [],
+        baseline_available: station_id === 'B' && Array.isArray((p.threshold as { baseline?: unknown })?.baseline) ? [2001, 2002] : null,
       })),
       series: Object.fromEntries(ids.map((station_id, i) => [station_id, {
         [it]: { years, values: values.map((v) => (v === null ? null : v + i)), trend_line: [9 + i, 8 + i, 7 + i, 6 + i, 5 + i], gaussian_smooth: [9.5 + i, 8.5 + i, 7.5 + i, 6.5 + i, 5.5 + i] },
@@ -110,7 +111,11 @@ function fixture(fn: string, p: Record<string, unknown>) {
   const t = p.threshold as { mode?: string; value?: number; baseline?: unknown } | null | undefined;
   const cutoff = t?.mode === 'fixed' ? { mode: 'fixed', value: t.value, unit: '°F', comparison: '>' }
     : t?.baseline === 'record' ? { mode: 'percentile', percentile: t.value, value: 91, unit: '°F', comparison: '>', baseline: [1893, 2025], baseline_kind: 'record' }
-    : Array.isArray(t?.baseline) ? { mode: 'percentile', percentile: t.value, value: 90, unit: '°F', comparison: '>', baseline: t.baseline, baseline_kind: 'years' }
+    : Array.isArray(t?.baseline) ? {
+      mode: 'percentile', percentile: t.value, value: 90, unit: '°F', comparison: '>', baseline: t.baseline, baseline_kind: 'years',
+      // The 1900 baseline stands for one the station's record barely reaches.
+      baseline_available: t.baseline[0] === 1900 ? [2001, 2001] : null,
+    }
     : { mode: 'percentile' };
   return {
     index: {
@@ -303,7 +308,7 @@ describe('daily analysis views', () => {
     fireEvent.change(fixed, { target: { value: '91' } });
     fireEvent.blur(fixed);
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 91, unit: '°F' } }));
-    expect(await screen.findByText(/Counts days with TMAX > 91\.0°F, a fixed cutoff/)).toBeTruthy();
+    expect(await screen.findByText(/Counts days with TMAX > 91°F, a fixed cutoff/)).toBeTruthy();
 
     // Each extreme keeps its own fixed cutoff, and Cycles and Compare All send the same definition.
     select('Temperature extreme', 'cold_days');
@@ -321,6 +326,22 @@ describe('daily analysis views', () => {
     expect(payloads('api_compare_all').at(-1)).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: 'record' } });
     expect(screen.getByText(/95th percentile of each station's full record/)).toBeTruthy();
     expect(screen.getByRole('note').textContent).toContain('B 2001 (Dec–Feb)');
+  });
+
+  it('warns when a station covers only part of a custom baseline, in Trends and Compare All', async () => {
+    show({ tab: 'trends', extremes: { ...INITIAL_STATE.settings.extremes, baseline: 'custom', baselineYears: { start: 1900, end: 2010 } } });
+    const note = (await screen.findByText(/Baseline only partly covered/, { selector: 'strong' })).closest('p')!;
+    expect(note.textContent).toContain('A has data for only 2001 of the 1900–2010 baseline, so the cutoff comes from that year alone.');
+    fireEvent.click(screen.getByText('Compare All'));
+    const cmp = (await screen.findByText(/Baseline only partly covered/, { selector: 'strong' })).closest('p')!;
+    expect(payloads('api_compare_all').at(-1)).toMatchObject({ threshold: { baseline: [1900, 2010] } });
+    expect(cmp.textContent).toBe('Baseline only partly covered (1900–2010): B has data for 2001–2002 only. Its cutoff comes from the covered years alone.');
+  });
+
+  it('says nothing about baseline coverage when the record covers it', async () => {
+    show({ tab: 'trends', extremes: { ...INITIAL_STATE.settings.extremes, baseline: 'custom' } });
+    await screen.findByText(/is the 95th percentile of daily values in the 1981–2010 baseline/);
+    expect(screen.queryByText(/Baseline only partly covered/)).toBeNull();
   });
 
   it('warns about used years with whole months missing and exports ANCLIM text', async () => {

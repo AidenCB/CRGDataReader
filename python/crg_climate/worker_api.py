@@ -620,6 +620,7 @@ def api_compare_all(p: Dict[str, Any]) -> Dict[str, Any]:
                 "break_delta": hom.get("delta"),
                 "excluded_years": [e["year"] for e in idx["excluded_years"]],
                 "missing_months": idx.get("missing_months", []),
+                "baseline_available": (idx.get("cutoff") or {}).get("baseline_available"),
             })
             series.setdefault(sid, {})[it] = {
                 "years": idx["years"], "values": idx["values"],

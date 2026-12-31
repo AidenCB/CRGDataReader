@@ -208,12 +208,21 @@ export function ImportScreen() {
     [format, parseAll, baseOptions, adopt],
   );
 
+  const closePending = useCallback(() => {
+    setPending(null);
+    if (engineParse.current) discardPreview();
+    engineParse.current = null;
+    sourceColumnsFor.current = null;
+  }, []);
+
   const handleFiles = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
       setErrors([]);
       setImportNotes([]);
       setSheetChoice(null);
+      // A new selection replaces any column mapping still open, so the two imports cannot overlap.
+      closePending();
       setWorking(files.length === 1 ? `Reading ${files[0].name}…` : `Reading ${files.length} files…`);
       try {
         const choice = await readSources(files);
@@ -227,7 +236,7 @@ export function ImportScreen() {
         setWorking(null);
       }
     },
-    [importSources],
+    [importSources, closePending],
   );
 
   const importChosenSheets = async () => {
@@ -297,13 +306,6 @@ export function ImportScreen() {
       alive = false;
     };
   }, [pendingSources, pendingDateCol, format, baseOptions, parsePreview]);
-
-  const closePending = () => {
-    setPending(null);
-    if (engineParse.current) discardPreview();
-    engineParse.current = null;
-    sourceColumnsFor.current = null;
-  };
 
   const commitPending = async () => {
     if (!pending) return;

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ImportScreen } from '../ImportScreen';
 import { INITIAL_STATE, reducer, StoreProvider } from '../../state/store';
-import { adoptParsed, parseText } from '../../state/stations';
+import { adoptParsed, discardPreview, parseText } from '../../state/stations';
 import { readWorkbook } from '../../lib/workbook';
 import { climate } from '../../worker/climateClient';
 
@@ -86,5 +86,45 @@ describe('importing Excel workbooks', () => {
     await waitFor(() => expect(adoptParsed).toHaveBeenCalled());
     expect(parsedNames()).toEqual(['Newark.csv', 'Lodi.csv']);
     expect(screen.queryByRole('region', { name: 'Choose sheets to import' })).toBeNull();
+  });
+
+  describe('with a column mapping still open', () => {
+    const openMapping = async () => {
+      fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'generic' } });
+      drop(new File([daily], 'Lodi.csv'));
+      await screen.findByRole('button', { name: 'Add station' });
+      await waitFor(() => expect(parseText).toHaveBeenCalled());
+      expect(screen.getByText('Lodi.csv')).toBeTruthy();
+    };
+
+    it('closes the mapping when a workbook asks which sheets to import, and Cancel leaves neither open', async () => {
+      vi.mocked(readWorkbook).mockResolvedValue(NEWARK);
+      render(<Screen />);
+      await openMapping();
+      drop(new File(['x'], 'Newark.xlsx'));
+      const picker = await screen.findByRole('region', { name: 'Choose sheets to import' });
+      expect(screen.queryByRole('button', { name: 'Add station' })).toBeNull();
+      expect(screen.queryByText('Lodi.csv')).toBeNull();
+      expect(discardPreview).toHaveBeenCalled();
+
+      fireEvent.click(within(picker).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('region', { name: 'Choose sheets to import' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Add station' })).toBeNull();
+      expect(screen.getByText(/Open a file to map its columns/)).toBeTruthy();
+      expect(adoptParsed).not.toHaveBeenCalled();
+    });
+
+    it('replaces the mapping with one for the chosen sheets', async () => {
+      vi.mocked(readWorkbook).mockResolvedValue(NEWARK);
+      render(<Screen />);
+      await openMapping();
+      drop(new File(['x'], 'Newark.xlsx'));
+      const picker = await screen.findByRole('region', { name: 'Choose sheets to import' });
+      fireEvent.click(within(picker).getByRole('button', { name: 'Import 1 sheet' }));
+      expect(await screen.findByText('Newark Newark Data.csv')).toBeTruthy();
+      expect(screen.queryByText('Lodi.csv')).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Add station' })).toHaveLength(1);
+      expect(adoptParsed).not.toHaveBeenCalled();
+    });
   });
 });

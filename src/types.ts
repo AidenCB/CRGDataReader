@@ -175,6 +175,8 @@ export interface IndexCutoff {
   /** The years a temperature percentile was taken from, when not the analysis years. */
   baseline?: [number, number] | null;
   baseline_kind?: 'record' | 'years' | null;
+  /** [first, last] baseline years with data, when the station's record misses part of a custom baseline. */
+  baseline_available?: [number, number] | null;
   [key: string]: unknown;
 }
 
@@ -331,6 +333,8 @@ export interface CompareRow {
   break_delta: Num;
   excluded_years: number[];
   missing_months?: MonthGap[];
+  /** As IndexCutoff.baseline_available, for this station. */
+  baseline_available?: [number, number] | null;
 }
 
 export interface CompareResult {

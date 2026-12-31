@@ -105,6 +105,11 @@ export function yearRanges(years: number[]): string {
   return groups.join(', ') || 'None';
 }
 
+/** "2001" or "2001–2005" for a [first, last] pair of years. */
+export function yearSpan([first, last]: readonly [number, number]): string {
+  return first === last ? String(first) : `${first}–${last}`;
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** [1, 2, 7] -> "Jan–Feb, Jul"; [12, 1, 2] -> "Dec–Feb". Months come in season order. */

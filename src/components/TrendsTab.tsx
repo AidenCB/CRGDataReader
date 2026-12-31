@@ -5,7 +5,7 @@ import { toCsv } from '../lib/csv';
 import { anclimText, downloadText } from '../lib/download';
 import {
   autoDigits, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
-  MINUS, monthGapText, safeFileName, SIG_TEXT, yearRanges,
+  MINUS, monthGapText, safeFileName, SIG_TEXT, yearRanges, yearSpan,
 } from '../lib/format';
 import {
   customIssue, extremeCompareNote, extremeCutoffNote, extremeFileTag, hasVariable, indexColumns, indexOptions, indexVariable, seriesColumn,
@@ -326,6 +326,9 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
 
   const cutoffText = r && isExtreme(it) && r.index.cutoff_value !== null ? `${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}` : null;
   const gaps = r?.index.missing_months ?? [];
+  const cutoff = r && isExtreme(it) ? r.index.cutoff : null;
+  const partialBaseline = cutoff?.baseline && cutoff.baseline_available
+    ? { baseline: yearSpan(cutoff.baseline), used: cutoff.baseline_available } : null;
   const sigma = r?.trends.stats.gaussian?.sigma ?? 1.5;
   const window = r?.trends.stats.gaussian?.window ?? 9;
   const subjectName = it === 'custom' || it === 'monthly' ? label : it === 'annual_series' && unit ? column
@@ -433,6 +436,12 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             <strong>Whole months missing</strong> in {gaps.length === 1 ? 'a year' : `${gaps.length} years`} that passed the 80% rule:{' '}
             {monthGapText(gaps)}. These years are still used, but their values may miss {gaps.length === 1 ? 'that' : 'those'} season's
             {isExtreme(it) || it === 'heavy' || it === 'storm5' ? ' events' : ' observations'}.
+          </p>
+        )}
+        {partialBaseline && (
+          <p className="stat-cite gap-note" role="note">
+            <strong>Baseline only partly covered:</strong> {st.name} has data for only {yearSpan(partialBaseline.used)} of the{' '}
+            {partialBaseline.baseline} baseline, so the cutoff comes from {partialBaseline.used[0] === partialBaseline.used[1] ? 'that year' : 'those years'} alone.
           </p>
         )}
       </div>
@@ -559,6 +568,9 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
   const valueUnit = it === 'annual_series' ? members[0]?.valueUnit ?? null : null;
   const gapNotes = rows.filter((r) => r.missing_months?.length)
     .map((r) => `${names.get(r.station_id) ?? r.station_name} ${monthGapText(r.missing_months ?? [], 3)}`);
+  const baselineNotes = isExtreme(it) ? rows.flatMap((r) => r.baseline_available
+    ? [`${names.get(r.station_id) ?? r.station_name} has data for ${yearSpan(r.baseline_available)} only`] : []) : [];
+  const { start: b0, end: b1 } = s.extremes.baselineYears;
 
   const chart = useMemo(() => {
     if (!common || !rows.length) return null;
@@ -717,6 +729,12 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
       {gapNotes.length > 0 && (
         <p className="stat-cite gap-note" role="note">
           <strong>Whole months missing</strong> in years that passed the 80% rule: {gapNotes.join('; ')}. Their values may miss that season's events.
+        </p>
+      )}
+      {baselineNotes.length > 0 && (
+        <p className="stat-cite gap-note" role="note">
+          <strong>Baseline only partly covered</strong> ({yearSpan([b0, b1])}): {baselineNotes.join('; ')}.{' '}
+          {baselineNotes.length === 1 ? 'Its cutoff comes' : 'Their cutoffs come'} from the covered years alone.
         </p>
       )}
       <div className="table-scroll">

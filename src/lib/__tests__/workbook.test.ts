@@ -33,6 +33,31 @@ describe('workbook sheets', () => {
   });
 });
 
+describe('Excel monthly dates', () => {
+  // Excel stores a typed "1950-01" as the date 1950-01-01, so monthly sheets arrive with full dates.
+  const rows = (n: number, date: (i: number) => string) =>
+    Array.from({ length: n }, (_, i) => `USW00014734,${date(i)},${(30 + i % 12).toFixed(1)}`).join('\n');
+  const firstOfMonth = (i: number) => `${1950 + Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, '0')}-01`;
+  const day = (i: number) => new Date(Date.UTC(1950, 0, 1 + i)).toISOString().slice(0, 10);
+
+  it('reads first-of-month dates as monthly, as the engine does, not daily', () => {
+    const gsom = describeSheet({ name: 'GSOM', csv: `STATION,DATE,TAVG\n${rows(36, firstOfMonth)}\n` });
+    expect(gsom).toMatchObject({ kind: 'monthly', label: 'NOAA monthly data', rows: 36 });
+    const daily = describeSheet({ name: 'Daily', csv: `STATION,DATE,TMAX\n${rows(36, day)}\n` });
+    expect(daily).toMatchObject({ kind: 'daily', label: 'NOAA daily data' });
+    expect(defaultSheetChoice([daily, gsom])).toEqual([true, false]);
+  });
+
+  it('needs 12 first-of-month dates over more than one month, like the engine', () => {
+    // Under a year of first-of-month rows, or the same month every year, stays daily.
+    expect(describeSheet({ name: 'Short', csv: `STATION,DATE,TAVG\n${rows(11, firstOfMonth)}\n` }).kind).toBe('daily');
+    const januaries = rows(24, (i) => `${1950 + i}-01-01`);
+    expect(describeSheet({ name: 'Jan', csv: `STATION,DATE,TAVG\n${januaries}\n` }).kind).toBe('daily');
+    // A daily record that happens to start on the 1st is still daily.
+    expect(describeSheet({ name: 'D', csv: `STATION,DATE,TMAX\n${rows(40, day)}\n` }).kind).toBe('daily');
+  });
+});
+
 describe('whole-month gaps', () => {
   it('names runs of months in season order', () => {
     expect(monthRanges([1, 2])).toBe('Jan–Feb');

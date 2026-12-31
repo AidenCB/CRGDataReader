@@ -231,3 +231,57 @@ def test_a_record_starting_in_march_reports_the_months_before_it():
     rows = list(daily_rows("1935-03-01", "1936-12-31", lambda d: {"TMAX": 60}))
     out = compute_annual_index(rows, ["TMAX"], "hot", threshold={"mode": "fixed", "value": 90})
     assert out["valid_days"][0] == 306 and out["missing_months"] == [{"year": 1935, "months": [1, 2]}]
+
+
+@pytest.mark.parametrize("data_unit, value, index, cutoff, unit", [
+    # 32.9 °F converts to 0.49999999999999994 °C, so 0.5 °C days looked hotter than it.
+    ("metric", 0.5, "hot", 32.9, "°F"),
+    ("metric", 1.5, "cold_days", 34.7, "°F"),     # 34.7 °F -> 1.5000000000000016 °C
+    ("imperial", 1.4, "hot", -17.0, "°C"),        # -17 °C -> 1.3999999999999986 °F
+    ("imperial", 2.3, "cold_days", -16.5, "°C"),  # -16.5 °C -> 2.3000000000000007 °F
+])
+def test_equivalent_fixed_cutoffs_count_the_same_days_in_either_unit(data_unit, value, index, cutoff, unit):
+    # Every day sits exactly on the cutoff, so a strict > or < counts none of them in either unit.
+    rows = list(daily_rows("2001-01-01", "2001-12-31", lambda d: {"TMAX": value}))
+    native = "°C" if data_unit == "metric" else "°F"
+
+    def count(threshold_value, threshold_unit, data=value):
+        day_rows = rows if data == value else [{**r, "TMAX": data} for r in rows]
+        return compute_annual_index(day_rows, ["TMAX"], index, source_units=data_unit,
+                                    threshold={"mode": "fixed", "value": threshold_value, "unit": threshold_unit})
+
+    same, converted = count(value, native), count(cutoff, unit)
+    assert same["values"] == converted["values"] == [0]
+    assert converted["cutoff"]["source_value"] == value
+    # One step of the station's resolution past the cutoff still counts every day.
+    step = 0.1 if index == "hot" else -0.1
+    assert count(cutoff, unit, data=round(value + step, 1))["values"] == [365]
+
+
+def test_a_record_covering_part_of_a_custom_baseline_says_which_years_it_used():
+    # The station only has 2001-2002, so a 1981-2010 baseline is covered by those two years alone.
+    rows = list(daily_rows("2001-01-01", "2002-12-31", lambda d: {"TMAX": 50 + d.timetuple().tm_yday % 30}))
+    threshold = {"mode": "percentile", "value": 95, "baseline": [1981, 2010]}
+    partial = compute_annual_index(rows, ["TMAX"], "hot", threshold=threshold)
+    assert partial["cutoff"]["baseline_available"] == [2001, 2002]
+    # The cutoff is still computed, from the covered years.
+    assert partial["cutoff_value"] == pytest.approx(np.percentile([r["TMAX"] for r in rows], 95))
+    assert any("does not cover the whole 1981-2010 baseline" in n and "from 2001-2002 only" in n
+               for n in partial["notes"])
+    lone = compute_annual_index(rows, ["TMAX"], "hot", year_end=2002,
+                                threshold={**threshold, "baseline": [1981, 2001]})
+    assert lone["cutoff"]["baseline_available"] == [2001, 2001]
+    assert any("from 2001 only" in n for n in lone["notes"])
+    covered = compute_annual_index(rows, ["TMAX"], "hot", threshold={**threshold, "baseline": [2001, 2002]})
+    assert covered["cutoff"]["baseline_available"] is None
+    record = compute_annual_index(rows, ["TMAX"], "hot", threshold={**threshold, "baseline": "record"})
+    assert record["cutoff"]["baseline_available"] is None
+
+    call(worker_api.api_sync_station, station_id="short-base", columns=["DATE", "TMAX"], rows=rows)
+    call(worker_api.api_sync_station, station_id="long-base", columns=["DATE", "TMAX"],
+         rows=list(daily_rows("1981-01-01", "2010-12-31", lambda d: {"TMAX": 50 + d.timetuple().tm_yday % 30})))
+    cmp = call(worker_api.api_compare_all, station_ids=["short-base", "long-base"], index_type="hot",
+               threshold=threshold, year_start=2001, year_end=2002)
+    by_id = {r["station_id"]: r for r in cmp["rows"]}
+    assert by_id["short-base"]["baseline_available"] == [2001, 2002]
+    assert by_id["long-base"]["baseline_available"] is None

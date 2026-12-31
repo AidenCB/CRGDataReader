@@ -80,7 +80,7 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
             <NumberCommit
               key={`${it}-fixed-${s.units}`}
               label={`${label} cutoff in ${unit}`}
-              value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 2))}
+              value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 6))}
               onCommit={(v) => setE({ fixed: { ...e.fixed, [it]: { value: v, unit } } })}
             />{unit}
           </span>
