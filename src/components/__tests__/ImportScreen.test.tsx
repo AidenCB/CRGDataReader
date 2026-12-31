@@ -163,3 +163,15 @@ describe('loading the sample stations', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+describe('import colophon', () => {
+  it('renders a GitHub link beside the credit', () => {
+    render(<Screen />);
+    const footer = screen.getByRole('contentinfo');
+    expect(within(footer).getByText(/Created by Aiden Cabrera for the Ramapo Climate Research Group\./)).toBeTruthy();
+    const link = within(footer).getByRole('link', { name: 'GitHub' });
+    expect(link.getAttribute('href')).toBe('https://github.com/AidenCB/CRGDataReader');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+});
