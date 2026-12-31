@@ -10,6 +10,7 @@ const plotly = vi.hoisted(() => ({
   }),
   purge: vi.fn(),
   downloadImage: vi.fn(() => Promise.resolve('')),
+  toImage: vi.fn(() => Promise.resolve('<svg xmlns="http://www.w3.org/2000/svg"></svg>')),
   Plots: { resize: vi.fn(() => Promise.resolve()) },
 }));
 vi.mock('plotly.js-cartesian-dist-min', () => ({ default: plotly }));
@@ -92,5 +93,7 @@ it.each([
   const { ref } = await draw(height);
   size = { width, height: clientHeight };
   await ref.current!.downloadPng('file');
-  expect(plotly.downloadImage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ ...expected, filename: 'file' }));
+  // The font-embedding export asks for the SVG at this size; without a canvas (jsdom) Plotly's own export takes over.
+  expect(plotly.toImage).toHaveBeenCalledWith(expect.anything(), { format: 'svg', ...expected, imageDataOnly: true });
+  expect(plotly.downloadImage).toHaveBeenCalledWith(expect.anything(), { format: 'png', ...expected, filename: 'file', scale: 2 });
 });

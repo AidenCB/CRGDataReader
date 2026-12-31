@@ -339,6 +339,13 @@ export function stationGroup(st: StationMeta): StationGroup {
   return st.kind === 'annual_series' ? 'annual' : st.kind === 'noaa_monthly' ? 'monthly' : 'daily';
 }
 
+/** Short catalogue line for a station: its kind of file and the years it covers. */
+export function stationMetaText(st: StationMeta): string {
+  const years = st.dateRange?.years;
+  const span = !years ? 'no dates' : years[0] === years[1] ? String(years[0]) : `${years[0]}–${years[1]}`;
+  return `${stationGroup(st)} · ${span}`;
+}
+
 const GROUPS: StationGroup[] = ['daily', 'monthly', 'annual'];
 
 /** The kinds of file with at least two stations to compare. */

@@ -1,0 +1,96 @@
+# DataReader Web design
+
+How DataReader Web looks and behaves, and the checks that keep it that way. Tokens live in `src/styles.css`; chart colours in `src/lib/chartTheme.ts` mirror them.
+
+## Brief
+
+| Decision | Choice |
+|---|---|
+| Visual anchor | A mid-century U.S. Weather Bureau climatological ledger and precision recorder: ruled paper, hairline columns, typed figures, one maroon stamp. |
+| Coordinate | Light only · high-density workbench · warm paper neutrals · technical sans with mono figures · sharp corners (`--radius: 0px`). |
+| Focal element | The chart for the current analysis. On Climate Trends at 1280×800 its top edge sits within about 300px of the viewport top. |
+| Signature detail | The drag-resizable station sidebar and the statistical telemetry ledger: test results read as a ruled row of instrument readings under the chart. |
+
+## Tokens
+
+| Token | Value | Role |
+|---|---|---|
+| `--canvas` | `#F4EFEA` | Page paper (Import screen, behind panels) |
+| `--surface` | `#FFFFFF` | Canvas, panels, chart plates |
+| `--surface-subtle` | `#FAF7F4` | Sidebar, table and grid headers |
+| `--ink` | `#1C1917` | Text, linear trend line |
+| `--muted` | `#57504B` | Secondary text (7:1 on white) |
+| `--line` | `#D6CCC4` | Hairline borders and rules |
+| `--line-subtle` | `#E8E1DB` | Inner rules, grid lines |
+| `--accent` | `#862633` | Ramapo maroon: top bar, current selection, focus, the one primary action per view |
+| `--accent-hover` | `#681C27` | Primary action hover |
+| `--accent-tint` | `#F6EAEB` | Pressed toggles, hover on secondary controls |
+| `--positive` | `#1F6443` | Significant result badge |
+| `--warning` / `--warning-bg` / `--warning-line` | `#7C3A04` / `#FEF3E2` / `#D97706` | Possible shift, missing months, partial baselines |
+| `--error` | `#B91C1C` | Failures and their recovery actions |
+
+The accent covers under 10% of the viewport. Secondary controls (station items, unit and filter toggles, the dropzone, open column headers) never take a solid maroon fill: they use the tint, a 2px maroon indicator, or maroon text.
+
+Chart series: maroon annual values, maritime blue `#1D4E7A` Gaussian smooth, ink dashed linear trend, station colours (`SERIES_COLORS`) in Compare All, Viridis for the wavelet scalogram. `C.red` (`#C41E1E`) is reserved for significance lines in Cycles.
+
+## Typography
+
+Self-hosted from `@fontsource` (see `src/fonts.ts`); each subset downloads only when its characters appear.
+
+| Role | Face | Weights |
+|---|---|---|
+| Interface and prose | IBM Plex Sans | 400 body, 600 labels and emphasis, 700 headings (no 800) |
+| Figures | IBM Plex Mono, `tabular-nums` | 400 values, 500 grid and readings, 600 headings in mono |
+
+Mono is used for year inputs, station metadata, ledger readings, table numbers, spreadsheet cells, row gutter and formula bar, and Plotly tick labels. Plex Mono has no Greek subset, so `τ` stays in Sans labels (`Mann-Kendall τ`); `T₀` uses the `extra` subset; `†` needs `latin-ext`.
+
+Sizes: 13px base for dense controls; 14px / 1.55 with a 65ch measure for explanatory prose (`.details-body`, `.stat-lead`); 15px section titles; 22px hero title with −0.015em tracking. Section labels in the sidebar are 11px mono capitals.
+
+## Layout
+
+```text
+Desktop (1280)                                   Mobile (390)
+┌──────────────────────── 44px maroon header ─┐  ┌─ 44px header: tabs scroll · Import ─┐
+│ DataReader Web  tabs…                Import │  ├─ Scope ▸ station · years · units ───┤
+├──────────┬┬─────────────────────────────────┤  │   (opens in place, closed at start) │
+│ Stations ││ engine/sync alerts              │  ├─────────────────────────────────────┤
+│ Period   ││ tab panel (chart first)         │  │ canvas                              │
+│ Units    ││                                 │  │                                     │
+└──────────┴┴─────────────────────────────────┘  └─────────────────────────────────────┘
+ 232px rail, 1px rule with a wide grip
+```
+
+- `Workspace` → `QualityContext.Provider` → `WorkspaceHeader` (`<header>`, `<nav>`, tablist, Import) → `WorkspaceLayout` (`ScopeSidebar` + `ResizeSeparator` + `<main class="ws-canvas">`). The canvas keeps one place in the tree, so resizing, collapsing or crossing the breakpoint never remounts charts or the grid.
+- Sidebar: 232px default, 188–340px, 44px collapsed rail. Width and collapsed state persist in `localStorage` under `crg-datareader:station-sidebar:v1`, separate from the IndexedDB session. The stored width is always the last expanded width.
+- Below 760px the sidebar becomes a `<details>` Scope strip in normal flow. It starts closed and ignores the desktop preference.
+- Engine failures and their Retry render at the top of `<main>`, outside the sidebar and strip, so they stay visible when either is closed.
+
+## Components
+
+- **Station item**: name, then `kind · first–last` in mono (`no dates` without a date range), ellipsis with a `title` for long names. Selected: white surface and a 2px maroon left indicator. A possible shift adds a `!` mark (`--warning` on `--warning-bg`, `--warning-line` border) with screen-reader text.
+- **Resize separator**: focusable `role="separator"` with `aria-valuemin/max/now` and `aria-controls`; Arrow keys step 16px, Home/End jump to the bounds. Dragging uses pointer capture and writes the CSS variable at most once per frame; the width is saved on release.
+- **Statistical telemetry ledger** (`StatLedger`): a `<dl>` row of readings, term in Sans, value in Mono, with a significance badge. Only genuine statistics go in it; exclusions, cutoff notes and warnings stay as prose.
+- **Chart plate**: 1px `--line` border and 4px padding around the Plotly element. The border sits outside the measured element, so `CHART_HEIGHT` values stay exact. Placeholders share the plate's outer size.
+- **PNG export**: `downloadChartPng` embeds Plex Sans 400/600 and Plex Mono 400 in the chart SVG before rasterizing at 2×, because an SVG drawn as an image cannot use the page's web fonts. If that fails, Plotly's own export runs in system fonts.
+
+## Interaction and accessibility
+
+- Focus is a two-tone ring: a 2px accent outline outside a 2px surface gap. Controls in clipping containers use the same ring inset. On the maroon bar the ring is white around an ink core. The grid shows an inset accent frame plus its active-cell box.
+- No global `!important` radius or focus resets. Universal `box-sizing: border-box` stays.
+- `prefers-reduced-motion: reduce` collapses every animation and transition.
+- A Column options popover closes when the grid changes size (station panel resized or collapsed, window resized), since it is placed from where its header was when it opened.
+
+## Guardrails (tests)
+
+| Guardrail | Where |
+|---|---|
+| Sidebar bounds, drag, keyboard, collapse, persistence, broken storage | `src/components/__tests__/workspaceLayout.test.tsx` |
+| Engine error and Retry visible with the sidebar collapsed or the strip closed | same |
+| Compare All restored after the Spreadsheet | same, and `e2e/layout.spec.ts` |
+| Ledger readings (exact p-values, τ, badge, Pettitt, SNHT T₀) | `src/components/__tests__/analysis.test.tsx` |
+| Popover closes on grid resize, selection kept | `src/components/__tests__/spreadsheet.test.tsx` |
+| Chart colours and fonts | `src/lib/__tests__/chartTheme.test.ts` |
+| Chart top ≤ 300px at 1280×800, reflow without remount, grid scroll kept, 390px without sideways overflow | `e2e/layout.spec.ts` |
+| Exported PNG text drawn in Plex (differs from the system-font export at equal size) | `e2e/layout.spec.ts` |
+| Chart heights follow `46vh`; `.ws-analysis` caps at 1400px | `e2e/monthly.spec.ts` |
+| Grid geometry: 26px rows, 40px header, 66px gutter | `src/components/spreadsheet/types.ts` |

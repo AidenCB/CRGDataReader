@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { PlotData, PlotLayout, PlotlyStatic } from 'plotly.js-cartesian-dist-min';
+import { downloadChartPng } from '../lib/chartExport';
 
 let plotlyPromise: Promise<PlotlyStatic> | null = null;
 
@@ -55,12 +56,9 @@ export const PlotlyChart = forwardRef<PlotHandle, Props>(function PlotlyChart({ 
     async downloadPng(filename: string) {
       const Plotly = await loadPlotly();
       if (el.current) {
-        await Plotly.downloadImage(el.current, {
-          format: 'png',
-          filename,
+        await downloadChartPng(Plotly, el.current, filename, {
           width: Math.min(Math.max(el.current.clientWidth, 720), 1400),
           height: typeof height === 'number' ? height : el.current.clientHeight || FALLBACK_HEIGHT,
-          scale: 2,
         });
       }
     },

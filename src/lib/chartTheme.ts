@@ -1,27 +1,32 @@
 import type { PlotLayout } from 'plotly.js-cartesian-dist-min';
 
+/** Chart colours, matched to the stylesheet's tokens. */
 export const C = {
   maroon: '#862633',
-  maroonDark: '#651b27',
+  maroonDark: '#681C27',
+  /** Significance lines in Cycles; not the accent. */
   red: '#C41E1E',
-  ink: '#25282A',
-  muted: '#5C5556',
-  tick: '#383435',
-  border: '#D9C8CA',
-  rule: '#EAE0E1',
-  grid: '#E4D8DA',
-  spine: '#C6B2B5',
+  ink: '#1C1917',
+  muted: '#57504B',
+  tick: '#3F3935',
+  border: '#D6CCC4',
+  rule: '#E8E1DB',
+  grid: '#E8E1DB',
+  spine: '#B9ADA4',
   amber: '#B45309',
   amberDot: '#D97706',
-  blue: '#2D5D8A',
-  green: '#2B6E4A',
-  gray: '#7B676A',
+  /** Maritime blue for smoothed series. */
+  blue: '#1D4E7A',
+  green: '#1F6443',
+  gray: '#7A6E67',
 };
 
 /** Categorical series colours for multi-station overlays. */
 export const SERIES_COLORS = ['#862633', '#2D5D8A', '#B45309', '#2B6E4A', '#6B4E9B', '#5C5556', '#0E7490', '#9D174D'];
 
-export const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+export const FONT = '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+/** Tick labels are numbers: tabular mono keeps years and values aligned. */
+export const MONO = '"IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
 export function axis(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -32,7 +37,7 @@ export function axis(over: Record<string, unknown> = {}): Record<string, unknown
     ticks: 'outside',
     ticklen: 4,
     tickcolor: C.spine,
-    tickfont: { size: 13, color: C.tick, family: FONT },
+    tickfont: { size: 13, color: C.tick, family: MONO },
     zeroline: false,
     automargin: true,
     fixedrange: true,

@@ -14,6 +14,8 @@
     "test:python": "cd python && .venv/bin/python -m pytest"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@fontsource/ibm-plex-sans": "^6.0.2",
     "@tanstack/react-virtual": "^3.13.12",
     "plotly.js-cartesian-dist-min": "3.7.0",
     "react": "^19.2.0",

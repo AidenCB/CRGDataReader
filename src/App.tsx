@@ -1,11 +1,12 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { CyclesTab } from './components/CyclesTab';
-import { useEngineStatus } from './components/EngineNotice';
+import { EngineNotice, useEngineStatus } from './components/EngineNotice';
 import { ImportScreen } from './components/ImportScreen';
 import { QualityTab } from './components/QualityTab';
 import { SpreadsheetTab } from './components/SpreadsheetTab';
 import { TrendsTab } from './components/TrendsTab';
 import { WorkspaceHeader } from './components/WorkspaceHeader';
+import { WorkspaceLayout } from './components/WorkspaceLayout';
 import { qualityRange, QualityContext, useQualityAll } from './state/quality';
 import { seriesColumn } from './state/indices';
 import type { SheetDoc, SheetSnapshot } from './state/sheet';
@@ -40,7 +41,7 @@ function SyncNotice({ failed, onRetry }: { failed: FailedSync[]; onRetry: () => 
   );
 }
 
-function Workspace({ failedSyncs, onRetrySync }: { failedSyncs: FailedSync[]; onRetrySync: () => void }) {
+export function Workspace({ failedSyncs, onRetrySync }: { failedSyncs: FailedSync[]; onRetrySync: () => void }) {
   const { state } = useStore();
   const scope = useScope();
   const tab = state.settings.tab;
@@ -49,19 +50,25 @@ function Workspace({ failedSyncs, onRetrySync }: { failedSyncs: FailedSync[]; on
   const quality = useQualityAll(state.stations, first, last, state.settings.units, visible, (st) => seriesColumn(state, scope, st));
   return (
     <QualityContext.Provider value={quality}>
-      <WorkspaceHeader shiftedStations={quality.shifted} />
-      <main className="ws-canvas" id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`}>
-        <SyncNotice failed={failedSyncs} onRetry={onRetrySync} />
-        {tab === 'sheet' ? (
-          <SpreadsheetTab />
-        ) : (
-          <div className="ws-analysis">
-            {tab === 'quality' && <QualityTab />}
-            {tab === 'trends' && <TrendsTab />}
-            {tab === 'cycles' && <CyclesTab />}
+      <WorkspaceHeader />
+      <WorkspaceLayout shifted={quality.shifted}>
+        <main className="ws-canvas">
+          {/* Outside the station panel, so a failed engine and its Retry stay in view when the panel is closed. */}
+          <EngineNotice show="error" />
+          <SyncNotice failed={failedSyncs} onRetry={onRetrySync} />
+          <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`}>
+            {tab === 'sheet' ? (
+              <SpreadsheetTab />
+            ) : (
+              <div className="ws-analysis">
+                {tab === 'quality' && <QualityTab />}
+                {tab === 'trends' && <TrendsTab />}
+                {tab === 'cycles' && <CyclesTab />}
+              </div>
+            )}
           </div>
-        )}
-      </main>
+        </main>
+      </WorkspaceLayout>
     </QualityContext.Provider>
   );
 }

@@ -68,6 +68,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
               {fmtInt(p.matchCount)} match{p.matchCount === 1 ? '' : 'es'}
             </span>
           )}
+          <span className="tb-divider" aria-hidden="true" />
           <div className="seg-filter" role="group" aria-label="Row filter">
             {FILTER_OPTIONS.map(([f, label]) => (
               <button key={f} type="button" aria-pressed={p.filter === f} onClick={() => p.onFilterChange(f)}>
@@ -75,6 +76,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
               </button>
             ))}
           </div>
+          <span className="tb-divider" aria-hidden="true" />
           <div className="swatch-bar" role="group" aria-label="Cell fill colour">
             <span className="lbl">Fill</span>
             <button type="button" className="fill-swatch none" title="No fill" aria-label="No fill" onClick={() => p.onApplyFill(null)} />
@@ -98,6 +100,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
           <button type="button" className="btn-outline" aria-expanded={p.addingColumn} onClick={p.onToggleColumn}>
             + Derived column
           </button>
+          <span className="tb-divider" aria-hidden="true" />
           <button type="button" className="btn-outline" disabled={!p.canUndo} onClick={p.onUndo} title="Undo (Ctrl/Cmd+Z)">
             Undo
           </button>
@@ -107,6 +110,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
           <button type="button" className="btn-outline" disabled={!p.canReset} onClick={p.onReset}>
             Reset
           </button>
+          <span className="tb-divider" aria-hidden="true" />
           {p.filter !== 'all' && (
             <button type="button" className="btn-outline" disabled={!p.hasVisibleRows} onClick={p.onExportFiltered}>
               Export Filtered CSV

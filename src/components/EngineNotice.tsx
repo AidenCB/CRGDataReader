@@ -12,12 +12,17 @@ export function useEngineStatus() {
   return useSyncExternalStore(climate.subscribe, climate.getStatus);
 }
 
-/** Quiet status line shown only while something is actually happening (or failed). */
-export function EngineNotice({ busyText = 'Computing…' }: { busyText?: string }) {
+/**
+ * Quiet status line shown only while something is actually happening (or failed).
+ * `show` limits it to progress or to failures, so the workspace can keep the
+ * failure and its Retry where they stay visible when the station panel is closed.
+ */
+export function EngineNotice({ busyText = 'Computing…', show = 'all' }: { busyText?: string; show?: 'all' | 'progress' | 'error' }) {
   const status = useEngineStatus();
   if (status.phase === 'error') {
+    if (show === 'progress') return null;
     return (
-      <span className="engine-note" role="alert" style={{ color: 'var(--red)', whiteSpace: 'normal' }}>
+      <span className="engine-note is-error" role="alert">
         Analysis tools could not load ({status.error}).
         <button
           type="button"
@@ -32,6 +37,7 @@ export function EngineNotice({ busyText = 'Computing…' }: { busyText?: string 
       </span>
     );
   }
+  if (show === 'error') return null;
   if (status.phase === 'booting') {
     return (
       <span className="engine-note" role="status" aria-live="polite">

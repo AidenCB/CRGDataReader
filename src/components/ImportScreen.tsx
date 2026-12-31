@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type Keyboard
 import { defaultSheetChoice, describeSheet, readWorkbook, type SheetSummary } from '../lib/workbook';
 import { generateSampleFiles } from '../state/sampleData';
 import { adoptParsed, commitPreview, discardPreview, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
-import { useStore } from '../state/store';
+import { stationMetaText, useStore } from '../state/store';
 import type { ParseResult, PyStation } from '../types';
 import { climate } from '../worker/climateClient';
 import { EngineNotice } from './EngineNotice';
@@ -371,10 +371,10 @@ export function ImportScreen() {
   return (
     <div className="import-wrap">
       <header className="rdw-hero">
-        <img src="./images/whiteRamapoLogo.png" alt="Ramapo College of New Jersey" />
+        <img src="./images/whiteRamapoLogo.png" alt="Ramapo College of New Jersey" width={221} height={73} />
         <div>
           <h1>DataReader Web</h1>
-          <p>Created by Aiden Cabrera for the Ramapo Climate Research Group</p>
+          <p>Check NOAA station records for gaps and station shifts, then measure trends in climate extremes and the cycles behind them.</p>
         </div>
       </header>
 
@@ -495,10 +495,11 @@ export function ImportScreen() {
                   />
                 ) : (
                   <>
-                    <span className="station-name">{s.name}</span>
+                    <span className="station-name" title={s.name}>{s.name}</span>
                     <button type="button" className="icon-btn" title="Rename station" aria-label={`Rename ${s.name}`} onClick={() => startRename(s.id, s.name)}>
                       <PencilIcon />
                     </button>
+                    <span className="station-meta">{stationMetaText(s)}</span>
                   </>
                 )}
               </div>
@@ -647,6 +648,10 @@ export function ImportScreen() {
           )}
         </div>
       </details>
+
+      <footer className="import-colophon">
+        <p>Created by Aiden Cabrera for the Ramapo Climate Research Group.</p>
+      </footer>
     </div>
   );
 }

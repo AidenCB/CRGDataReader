@@ -10,6 +10,7 @@ import type { AnnualSeries, Coverage, CoverageVariable, Homogeneity, HomogVariab
 import { SeriesControls } from './IndexControls';
 import { NoteList } from './NoteList';
 import { PlotlyChart } from './PlotlyChart';
+import { StatLedger, type LedgerEntry } from './StatLedger';
 
 const COVERAGE_ORDER = ['TMAX', 'TMIN', 'PRCP', 'SNOW', 'SNWD', 'TAVG'];
 
@@ -193,7 +194,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
   const stationNames = new Map(state.stations.map((s) => [s.id, s.name]));
 
   let lead: ReactNode;
-  let cite = '';
+  let ledger: LedgerEntry[] = [];
   if (entry?.error || !hom || !series) {
     lead = <p className="stat-lead">{entry?.error ?? 'Homogeneity could not be tested for this variable.'}</p>;
   } else if (hom.n < 10) {
@@ -202,13 +203,15 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
     const unit = hom.unit ? (hom.unit.startsWith('°') ? hom.unit : ` ${hom.unit}`) : '';
     const delta = hom.delta !== null ? `${fmtSigned(hom.delta, autoDigits(hom.delta))}${unit}` : '';
     const label = annual ? series.label : `annual ${series.aggregate} ${series.variable}`;
-    const pairwise =
-      hom.mode === 'relative' && hom.pairwise?.length && hom.shift_detected
-        ? ` · confirmed against ${hom.pairwise_confirmations} of ${hom.pairwise.length} stations`
-        : '';
     const petYear = hom.pettitt_significant ? ` (break ${hom.pettitt_break_year})` : '';
     const snhtYear = hom.snht_significant ? `, break ${hom.snht_break_year}` : '';
-    cite = `Pettitt ${pText(hom.pettitt_p)}${petYear} · SNHT T₀ = ${fmtNum(hom.snht_t0, 1)} (critical ${fmtNum(hom.snht_critical, 1)}${snhtYear})${pairwise}`;
+    ledger = [
+      { term: 'Pettitt', value: `${pText(hom.pettitt_p)}${petYear}` },
+      { term: 'SNHT T₀', value: `${fmtNum(hom.snht_t0, 1)} (critical ${fmtNum(hom.snht_critical, 1)}${snhtYear})` },
+      ...(hom.mode === 'relative' && hom.pairwise?.length && hom.shift_detected
+        ? [{ term: 'Pairwise check', value: `${hom.pairwise_confirmations} of ${hom.pairwise.length} stations confirm` }]
+        : []),
+    ];
     if (hom.break_year_disagreement) {
       lead = <p className="stat-lead">{hom.note}</p>;
     } else if (hom.shift_detected) {
@@ -273,7 +276,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
       </div>
       <div className={stale ? 'is-stale' : undefined}>
         {lead}
-        {cite && <p className="stat-cite">{cite}</p>}
+        {ledger.length > 0 && <StatLedger entries={ledger} label="Homogeneity test statistics" />}
       </div>
       {hom && series && hom.n >= 3 && <HomogeneityChart key={`${st.id}:${varKey}`} series={series} hom={hom} yearStart={scope.yearStart} yearEnd={scope.yearEnd} stale={stale} />}
       {hom?.mode === 'single' && (

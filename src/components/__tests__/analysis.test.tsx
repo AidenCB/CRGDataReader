@@ -69,6 +69,7 @@ function fixture(fn: string, p: Record<string, unknown>) {
   const h = {
     mode: 'relative', n: 12, shift_detected: p.year_start === 1980, break_year: 2001,
     pettitt_significant: true, snht_significant: true, pettitt_break_year: 2001, snht_break_year: 2002,
+    pettitt_p: 0.004, snht_t0: 12.34, snht_critical: 9.1, pairwise: [{ id: 'B' }], pairwise_confirmations: 1,
     years: [1998, 1999, 2001, 2002], values: [-2, -1, 1, 2], pre_mean: -1.5, post_mean: 1.5, delta: 3,
     reference_ids: ['B'], unit: '°F',
   };
@@ -152,6 +153,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** The trend statistics ledger, as term → reading. */
+function readings(label = 'Trend statistics'): Record<string, string> {
+  const ledger = screen.getByLabelText(label);
+  expect(ledger.tagName).toBe('DL');
+  return Object.fromEntries([...ledger.querySelectorAll('dt')].map((dt) => [dt.textContent ?? '', dt.nextElementSibling?.textContent ?? '']));
+}
+
 describe('data quality', () => {
   it('excludes years outside the record and plots tested differences and means, with a raw toggle', async () => {
     show({ tab: 'quality' });
@@ -167,6 +175,11 @@ describe('data quality', () => {
     expect(traces()[0].y).toEqual([-2, -1, null, 1, 2]);
     expect(traces()[1].y).toEqual([-1.5, -1.5, 1.5, 1.5]);
     expect(screen.getByRole('note').textContent).toContain('+3.0°F relative');
+    expect(readings('Homogeneity test statistics')).toEqual({
+      'Pettitt': 'p = 0.004 (break 2001)',
+      'SNHT T₀': '12.3 (critical 9.1, break 2002)',
+      'Pairwise check': '1 of 1 stations confirm',
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Raw station' }));
     expect(traces()[0].y).toEqual([10, 9, null, 6, 5]);
     expect(traces()[1].name).toBe('Mean');
@@ -182,14 +195,24 @@ describe('autocorrelation setting', () => {
     show({ tab: 'trends' });
     await screen.findByText(/not once autocorrelation is accounted for/);
     expect(toggle().checked).toBe(true);
-    expect(screen.getByText(/Linear t-test/, { selector: '.stat-cite' }).textContent)
-      .toMatch(/Linear t-test p = 0\.02 \(unadjusted p = 0\.01\) · Mann-Kendall τ = \+0\.50, p = 0\.09 \(unadjusted p = 0\.03\)/);
+    expect(readings()).toEqual({
+      'Significance': '†linear only',
+      'Linear t-test': 'p = 0.02 (unadjusted p = 0.01)',
+      'Mann-Kendall': 'p = 0.09 (unadjusted p = 0.03)',
+      'Mann-Kendall τ': '+0.50',
+      'Sen slope': '+1.0 per decade',
+      'Years': 'n = 4',
+    });
     await screen.findByText(/^Before 2001/);
     const calls = vi.mocked(climate.call).mock.calls.length;
     fireEvent.click(toggle());
     expect(screen.getByText(/Both tests find this trend statistically significant/)).toBeTruthy();
-    expect(screen.getByText(/Linear t-test/, { selector: '.stat-cite' }).textContent)
-      .toMatch(/Linear t-test p = 0\.01 \(autocorrelation-adjusted p = 0\.02\) · Mann-Kendall τ = \+0\.50, p = 0\.03 \(auto/);
+    expect(readings()).toMatchObject({
+      'Significance': '**both tests',
+      'Linear t-test': 'p = 0.01 (autocorrelation-adjusted p = 0.02)',
+      'Mann-Kendall': 'p = 0.03 (autocorrelation-adjusted p = 0.09)',
+      'Mann-Kendall τ': '+0.50',
+    });
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
   });
 
@@ -237,7 +260,7 @@ describe('before and after a break', () => {
 
   it('is absent without a detected break', async () => {
     show({ tab: 'trends', yearStart: 1985 });
-    await screen.findByText(/Linear t-test/, { selector: '.stat-cite' });
+    await screen.findByText('Linear t-test', { selector: '.stat-ledger dt' });
     expect(screen.queryByText('Before vs. after break')).toBeNull();
     expect(payloads('api_split_trends')).toHaveLength(0);
   });

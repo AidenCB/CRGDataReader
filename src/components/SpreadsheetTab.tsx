@@ -422,6 +422,27 @@ function Sheet({ st, doc }: { st: StationMeta; doc: SheetDoc }) {
     });
   }, []);
 
+  // The popover is placed from its header's position when it opened. Close it when
+  // the grid moves under it: a window resize, or the station panel resized or collapsed.
+  const popoverOpen = popover !== null;
+  useEffect(() => {
+    const grid = scrollRef.current;
+    if (!popoverOpen || !grid) return undefined;
+    const close = () => closePopover(false);
+    let size = `${grid.offsetWidth}x${grid.offsetHeight}`;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      const next = `${grid.offsetWidth}x${grid.offsetHeight}`;
+      if (next !== size) close();
+      size = next;
+    });
+    observer?.observe(grid);
+    window.addEventListener('resize', close);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', close);
+    };
+  }, [popoverOpen, closePopover]);
+
   const columnActions = (ci: number) => ({
     apply: (name: string, type: ColType) => {
       const col = cols[ci];

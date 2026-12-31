@@ -273,3 +273,40 @@ describe('derived columns in the sheet', () => {
     expect(sheet().columns).toHaveLength(3);
   });
 });
+
+describe('column options popover', () => {
+  /** A ResizeObserver whose callbacks the test runs by hand. */
+  function stubResizeObserver() {
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    return () => act(() => callbacks.forEach((cb) => cb()));
+  }
+  const open = () => fireEvent.click(screen.getAllByRole('columnheader', { expanded: false })[1]);
+
+  it('closes when the grid changes size under it, such as a resized station panel, and keeps the selection', () => {
+    const observe = stubResizeObserver();
+    show();
+    open();
+    expect(screen.getByRole('dialog', { name: 'Column B options' })).toBeTruthy();
+    const active = screen.getByRole('grid').getAttribute('aria-activedescendant');
+    observe(); // the observer's first report, at the size it opened with
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    observe();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('grid').getAttribute('aria-activedescendant')).toBe(active);
+    expect(cell(0, 1).textContent).toBe('20');
+    // It opens again at the new size, then a window resize closes it.
+    open();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent(window, new Event('resize'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});

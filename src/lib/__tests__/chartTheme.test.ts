@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { axis, axisTitle, baseLayout, yHeader } from '../chartTheme';
+import { axis, axisTitle, baseLayout, C, yHeader } from '../chartTheme';
 
 describe('yHeader', () => {
   const text = (s: string, max?: number) => yHeader(s, max).annotation.text as string;
@@ -38,8 +38,21 @@ describe('yHeader', () => {
 });
 
 it('uses readable type for ticks, titles and hover labels', () => {
-  expect(axis().tickfont).toMatchObject({ size: 13, color: '#383435' });
-  expect(axis()).toMatchObject({ gridcolor: '#E4D8DA', linecolor: '#C6B2B5', tickcolor: '#C6B2B5' });
+  expect(axis().tickfont).toMatchObject({ size: 13, color: '#3F3935' });
+  expect(axis()).toMatchObject({ gridcolor: '#E8E1DB', linecolor: '#B9ADA4', tickcolor: '#B9ADA4' });
   expect(axisTitle('Year')).toMatchObject({ standoff: 10, font: { size: 13, weight: 600 } });
   expect(baseLayout().hoverlabel).toMatchObject({ font: { size: 13 } });
+});
+
+it('sets numbers in IBM Plex Mono and words in IBM Plex Sans, with system fallbacks', () => {
+  expect((axis().tickfont as { family: string }).family).toMatch(/^"IBM Plex Mono", .*monospace$/);
+  expect((axisTitle('Year').font as { family: string }).family).toMatch(/^"IBM Plex Sans", .*sans-serif$/);
+  expect(baseLayout().font).toMatchObject({ family: expect.stringMatching(/^"IBM Plex Sans"/) });
+});
+
+it('keeps the significance red separate from the accent and the ink', () => {
+  expect(C.red).toBe('#C41E1E');
+  expect(C.ink).toBe('#1C1917');
+  expect(C.maroon).toBe('#862633');
+  expect(C.blue).toBe('#1D4E7A');
 });

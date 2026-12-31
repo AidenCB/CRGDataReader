@@ -19,6 +19,7 @@ import type {
 } from '../types';
 import { AnclimExport, CompareGroupSelect, CustomIndexBuilder, SeriesControls, ThresholdControl } from './IndexControls';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
+import { SigBadge, StatLedger, type LedgerEntry } from './StatLedger';
 
 const SUBJECT: Record<IndexType, string> = {
   hot: 'Hot days',
@@ -211,7 +212,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         name: 'Linear trend',
         x: trends.years,
         y: trends.trend_line,
-        line: { color: C.red, width: 2.4, dash: 'dash' },
+        line: { color: C.ink, width: 2.2, dash: 'dash' },
         hovertemplate: '%{y:.4~g}<extra>Linear trend</extra>',
       });
     }
@@ -267,7 +268,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const edited = isSheetEdited(state.sheets[st.id]);
 
   let lead: ReactNode = null;
-  let cite = '';
+  let ledger: LedgerEntry[] = [];
   const notes: string[] = [];
   if (r) {
     const stats = r.trends.stats;
@@ -300,11 +301,15 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           </p>
         );
       }
-      cite =
-        `Linear t-test ${pPair(lin.p_value, lin.p_value_adjusted, s.adjustAutocorr)} · ` +
-        `Mann-Kendall τ = ${fmtSigned(mk.tau, 2)}, ${pPair(mk.p_value, mk.p_value_modified, s.adjustAutocorr)} · ` +
-        `Sen slope ${fmtSigned(mk.sen_slope_per_decade, autoDigits(mk.sen_slope_per_decade))} ${perDecadeUnit(unit)} · n = ${stats.n} yrs` +
-        (edited ? ' · includes manual edits' : '');
+      ledger = [
+        { term: 'Significance', value: <SigBadge sig={sig} /> },
+        { term: 'Linear t-test', value: pPair(lin.p_value, lin.p_value_adjusted, s.adjustAutocorr) },
+        { term: 'Mann-Kendall', value: pPair(mk.p_value, mk.p_value_modified, s.adjustAutocorr) },
+        { term: 'Mann-Kendall τ', value: fmtSigned(mk.tau, 2) },
+        { term: 'Sen slope', value: `${fmtSigned(mk.sen_slope_per_decade, autoDigits(mk.sen_slope_per_decade))} ${perDecadeUnit(unit)}` },
+        { term: 'Years', value: `n = ${stats.n}` },
+        ...(edited ? [{ term: 'Data', value: 'includes manual edits' }] : []),
+      ];
     }
     const excluded = r.index.excluded_years.map((e) => e.year);
     if (excluded.length) {
@@ -363,7 +368,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           {(
             [
               ['annual', 'Annual', C.maroon, 'solid'],
-              ['trend', 'Linear trend', C.red, 'dashed'],
+              ['trend', 'Linear trend', C.ink, 'dashed'],
               ['gauss', `${window}-yr Gaussian`, C.blue, 'solid'],
               ['resid', 'Residuals panel', C.green, 'solid'],
             ] as const
@@ -429,7 +434,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       )}
       <div>
         {lead}
-        {cite && <p className="stat-cite">{cite}</p>}
+        {ledger.length > 0 && <StatLedger entries={ledger} label="Trend statistics" />}
         {notes.length > 0 && <p className="stat-cite">{notes.join(' ')}</p>}
         {gaps.length > 0 && (
           <p className="stat-cite gap-note" role="note">
