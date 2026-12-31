@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from calendar import monthrange
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -255,6 +256,24 @@ class DailyCalendar:
 
 #: The months of each season, in calendar order (DJF starts with the December before).
 SEASON_MONTHS = {"Annual": tuple(range(1, 13)), "DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 11)}
+
+
+def first_winter_month(months: Sequence[int]) -> int:
+    """First month taken from the previous year, for a season running through New Year; else 13."""
+    if len(months) == 12 or not {12, 1} <= set(months):
+        return 13
+    start, end = 12, 1
+    while start - 1 in months:
+        start -= 1
+    while end + 1 in months:
+        end += 1
+    return start if len(months) == end + 13 - start else 13
+
+
+def last_complete_season(end: date, months: Sequence[int]) -> int:
+    """The last year whose season is over by ``end``, the final day of a record."""
+    month = max(m for m in months if m < first_winter_month(months))
+    return end.year if end >= date(end.year, month, monthrange(end.year, month)[1]) else end.year - 1
 
 
 class MonthlyCalendar:

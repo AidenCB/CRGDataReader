@@ -22,9 +22,25 @@ year are ``E = N * r``. Between an early (0) and a late (1) period::
               + (N1 - N0) * (r1 - r0)     interaction: both changing together
 
 This is the usual split in synoptic climatology (Barry and Perry 1973). Pooled rates
-make it exact. Confidence intervals come from resampling whole years with replacement
-within each period, which keeps the days of a year together but treats years as
-independent and the cutoff as known.
+make it exact. Here ``N`` counts only air-mass days on which the outcome was *measured*.
+If weather is missing on more of them in one period, ``N`` differs without any change in
+the air mass, so the weather coverage of each class is reported and a shift is flagged.
+
+Inference
+---------
+95% intervals resample whole years with replacement within each period. P-values come
+from a whole-year permutation test (see :mod:`crg_climate._resample`), not from the
+bootstrap. Each part is tested on the quantity that makes it zero:
+
+* total: the difference in mean extremes per year;
+* frequency: the difference in days, ``N1 - N0``, with ``r0`` held at its estimate;
+* within type: the difference in pooled rates, ``r1 - r0``, with ``N0`` held at its estimate;
+* interaction: it is zero if *either* difference is, so its p-value is the larger of the two.
+
+Recomputing a part with every factor shuffled would not do: when only the days change, it
+calls the interaction significant in most records. The within-type test is approximate
+when the number of days changes several-fold. Years are treated as independent and the
+cutoff as known.
 """
 
 from __future__ import annotations
@@ -35,7 +51,19 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from ._util import SEASON_MONTHS, DailyCalendar, clean_float
+from ._resample import (
+    MAX_DROPPED,
+    MIN_SUPPORT_YEARS,
+    MIN_YEARS,
+    check_resampling,
+    estimate,
+    inference_method,
+    interval,
+    permutation_p,
+    resample,
+    tidy,
+)
+from ._util import SEASON_MONTHS, DailyCalendar, clean_float, first_winter_month
 from .indices import TEMPERATURE_EXTREMES, _system
 from .spells import (
     _SSC_NAMES,
@@ -54,16 +82,17 @@ from .spells import (
 __all__ = ["compute_air_mass", "decompose_change"]
 
 COMPONENTS = ("frequency", "within_type", "interaction")
-MAX_BOOTSTRAP = 10_000
 
-#: Fewer usable years than this in a period cannot support a bootstrap.
-_MIN_BOOTSTRAP_YEARS = 5
+#: A total change with a larger permutation p-value cannot be told from zero.
+_ALPHA = 0.05
 #: A change below this part of the average count is too close to zero to divide by.
 _NEAR_ZERO = 0.05
 #: A share whose confidence interval is wider than this many points is called loose.
 _LOOSE_SHARE = 50
 #: Periods whose known days per year differ by more than this part get a warning.
 _UNEVEN_COVERAGE = 0.03
+#: So does an air mass whose weather was measured on a share of its days that differs by more points than this.
+_COVERAGE_SHIFT = 3
 
 _OUTCOME_NAMES = {"hot": "hot days", "warm_nights": "warm nights", "cold_days": "cold days", "cold": "cold nights",
                   "heavy": "heavy-rain days", "dry": "dry days", "wet": "wet days"}
@@ -88,21 +117,9 @@ def _season_months(season: Union[str, Sequence[int], None]) -> Tuple[str, Tuple[
     return ("all" if len(months) == 12 else "custom"), tuple(int(m) for m in months)
 
 
-def _first_winter_month(months: Sequence[int]) -> int:
-    """First month taken from the previous year, for a season running through New Year; else 13."""
-    if len(months) == 12 or not {12, 1} <= set(months):
-        return 13
-    start, end = 12, 1
-    while start - 1 in months:
-        start -= 1
-    while end + 1 in months:
-        end += 1
-    return start if len(months) == end + 13 - start else 13
-
-
 def _season_days(axis: DailyCalendar, months: Sequence[int], y0: int, y1: int) -> Tuple[np.ndarray, Dict[int, int]]:
     """The season's year for each day (0 outside it), and how many days each year should have."""
-    turn = _first_winter_month(months)
+    turn = first_winter_month(months)
     label = axis.year + (axis.month >= turn)
     label[~np.isin(axis.month, months) | (label < y0) | (label > y1)] = 0
     expected = {y: sum(monthrange(y - (m >= turn), m)[1] for m in months) for y in range(y0, y1 + 1)}
@@ -121,91 +138,120 @@ def _split(n0: Any, e0: Any, n1: Any, e1: Any) -> Dict[str, Any]:
     return {"frequency": (n1 - n0) * r0, "within_type": n0 * (r1 - r0), "interaction": (n1 - n0) * (r1 - r0)}
 
 
-def _interval(draws: np.ndarray, digits: int) -> Optional[List[Optional[float]]]:
-    return [clean_float(v, digits) for v in np.percentile(draws, [2.5, 97.5])] if draws.size else None
-
-
-def _estimate(change: float, draws: Optional[np.ndarray]) -> Dict[str, Any]:
-    """A change with its bootstrap interval, two-sided p-value and agreement on its sign."""
-    out: Dict[str, Any] = {"change": clean_float(change), "ci95": None, "p_value": None,
-                           "sign_consistency_pct": None, "ci_crosses_zero": None}
-    if draws is not None and draws.size:
-        low, high = _interval(draws, 10)
-        tail = min(int((draws <= 0).sum()), int((draws >= 0).sum()))
-        out.update(ci95=[low, high], p_value=min(1.0, 2 * (tail + 1) / (draws.size + 1)),
-                   sign_consistency_pct=clean_float(100 * np.mean(np.sign(draws) == np.sign(change)), 1),
-                   ci_crosses_zero=bool(low <= 0 <= high))
-    return out
-
+def _yearly_counts(days: Any, extremes: Any, period: str) -> np.ndarray:
+    """One row per year: days, extremes. Refuses anything that is not a pair of plausible counts."""
+    try:
+        n, e = (np.asarray(a, dtype=float) for a in (days, extremes))
+    except (TypeError, ValueError):
+        raise ValueError(f"The {period} days and extremes must be numbers, one per year.") from None
+    if n.ndim != 1 or n.shape != e.shape or not n.size:
+        raise ValueError("Each period needs at least one year, with days and extremes for every year.")
+    if not (np.isfinite(n).all() and np.isfinite(e).all()):
+        raise ValueError(f"The {period} days and extremes must be finite. Leave out years without data.")
+    if (n < 0).any() or (e < 0).any() or (e > n).any():
+        raise ValueError(f"The {period} counts must be at least 0, with no more extremes than days in any year.")
+    return np.column_stack([n, e])
 
 def decompose_change(
     early_days: Sequence[float], early_extremes: Sequence[float],
     late_days: Sequence[float], late_extremes: Sequence[float],
-    bootstrap_n: int = 2000, seed: int = 0,
+    bootstrap_n: int = 2000, seed: int = 0, permutation_n: int = 2000,
 ) -> Dict[str, Any]:
     """Split the change in extremes per year into frequency, within-type and interaction parts.
 
-    Each argument holds one value per year: the air-mass days, and the extremes on
-    them, in the early and the late period. ``shares_reliable`` is false when the
-    total change cannot be told from zero, since a share of it then means little.
+    Each argument holds one value per year: the air-mass days with a measured outcome,
+    and the extremes on them, in the early and the late period.
+
+    ``shares_reliable`` is true only if the total change can be told from zero by both the
+    interval and the permutation test, and each period has enough separate years with
+    air-mass days and with extremes. Otherwise a share means little.
     """
-    n0, e0, n1, e1 = (np.asarray(a, dtype=float) for a in (early_days, early_extremes, late_days, late_extremes))
-    if not n0.size or not n1.size or n0.size != e0.size or n1.size != e1.size:
-        raise ValueError("Each period needs at least one year, with days and extremes for every year.")
-    means = [float(a.mean()) for a in (n0, e0, n1, e1)]
-    total = means[3] - means[1]
-    defined = means[0] > 0 and means[2] > 0
+    check_resampling(bootstrap_n, permutation_n, seed)
+    bootstrap_n, permutation_n, seed = int(bootstrap_n), int(permutation_n), int(seed)
+    early, late = _yearly_counts(early_days, early_extremes, "early"), _yearly_counts(late_days, late_extremes, "late")
+    means = [float(v) for v in (*early.mean(axis=0), *late.mean(axis=0))]
+    n0, e0, n1, e1 = means
+    total = e1 - e0
+    defined = n0 > 0 and n1 > 0
     parts = {k: float(v) if defined else np.nan for k, v in _split(*means).items()}
+    support = {f"{name}_{what}": int((counts[:, column] > 0).sum())
+               for column, what in enumerate(("exposed_years", "years_with_extremes"))
+               for name, counts in (("early", early), ("late", late))}
     cautions: List[str] = []
     if not defined:
-        cautions.append("The air mass did not occur in one of the periods, so its rate there is undefined and the "
-                        "change cannot be split.")
+        cautions.append("One of the periods has no measured air-mass days, so its rate there is undefined and the change "
+                        "cannot be split.")
 
-    total_draws, part_draws, used = None, {}, 0
-    if min(n0.size, n1.size) >= _MIN_BOOTSTRAP_YEARS:
-        rng = np.random.default_rng(seed)
-        pick0, pick1 = (rng.integers(0, a.size, size=(bootstrap_n, a.size)) for a in (n0, n1))
-        sample = [n0[pick0].mean(axis=1), e0[pick0].mean(axis=1), n1[pick1].mean(axis=1), e1[pick1].mean(axis=1)]
-        total_draws = sample[3] - sample[1]
+    samples = resample(early, late, bootstrap_n, permutation_n, seed)
+    total_draws, part_draws, p_values, used = None, {}, dict.fromkeys(COMPONENTS), 0
+    p_total = None
+    if samples is None:
+        cautions.append(f"A period has fewer than {MIN_YEARS} usable years, so there is no interval or p-value.")
+    else:
+        def per_year(first: np.ndarray, second: np.ndarray) -> List[np.ndarray]:
+            return [*(first / len(early)).T, *(second / len(late)).T]
+
+        sample = per_year(samples.boot_early, samples.boot_late)
+        total_draws = tidy(sample[3] - sample[1], max(e0, e1))
+        null = per_year(samples.perm_early, samples.perm_late)
+        p_total = permutation_p(total, null[3] - null[1], samples.exact)
         if defined:
             drawn = _split(*sample)
             finite = np.isfinite(drawn["interaction"])
             used = int(finite.sum())
             part_draws = {k: v[finite] for k, v in drawn.items()}
+            with np.errstate(divide="ignore", invalid="ignore"):
+                rate_null = null[3] / null[2] - null[1] / null[0]
+            # An extreme-free early period has no frequency part, whatever the days did.
+            p_values["frequency"] = permutation_p(n1 - n0, null[2] - null[0], samples.exact) if e0 else 1.0
+            p_values["within_type"] = permutation_p(e1 / n1 - e0 / n0, rate_null, samples.exact)
+            p_values["interaction"] = max(permutation_p(n1 - n0, null[2] - null[0], samples.exact), p_values["within_type"])
             if used < bootstrap_n:
                 cautions.append(f"The air mass is so rare that {bootstrap_n - used} of {bootstrap_n} resamples held "
                                 "none of it in one period and were left out.")
-    else:
-        cautions.append(f"A period has fewer than {_MIN_BOOTSTRAP_YEARS} usable years, so no confidence interval is given.")
 
-    change = _estimate(total, total_draws)
-    near_zero = abs(total) <= _NEAR_ZERO * (means[1] + means[3]) / 2
-    reliable = defined and not near_zero and change["ci_crosses_zero"] is False
+    scale = max(means[1], means[3])
+    change = estimate(total, total_draws, p_total, scale)
+    near_zero = abs(total) <= _NEAR_ZERO * (e0 + e1) / 2
+    unclear = samples is not None and (change["ci_crosses_zero"] or p_total > _ALPHA)
     if near_zero:
         cautions.append("The total change is close to zero, so no shares are given.")
-    elif change["ci_crosses_zero"]:
-        cautions.append("The total change cannot be told from zero (its 95% interval includes zero), so the shares are "
-                        "unreliable and have no interval.")
-    out: Dict[str, Any] = {
-        "early": {"air_mass_days": clean_float(means[0]), "rate": clean_float(means[1] / means[0]) if means[0] else None,
-                  "extremes": clean_float(means[1])},
-        "late": {"air_mass_days": clean_float(means[2]), "rate": clean_float(means[3] / means[2]) if means[2] else None,
-                 "extremes": clean_float(means[3])},
-        "total_change": change,
-    }
-    loose = False
+    elif unclear:
+        cautions.append(f"The total change cannot be told from zero (permutation p = {p_total:.2g}"
+                        + (", and its 95% interval includes zero" if change["ci_crosses_zero"] else "")
+                        + "), so the shares are unreliable and have no interval.")
+    supported = min(support.values()) >= MIN_SUPPORT_YEARS and used >= (1 - MAX_DROPPED) * bootstrap_n
+    if samples is not None and defined and not supported:
+        cautions.append(
+            f"The split rests on too few years: measured air-mass days occur in {support['early_exposed_years']} early and "
+            f"{support['late_exposed_years']} late years, and extremes on them in {support['early_years_with_extremes']} and "
+            f"{support['late_years_with_extremes']}. Shares need at least {MIN_SUPPORT_YEARS} of each, so they are unreliable "
+            "and have no interval.")
+    reliable = samples is not None and defined and not near_zero and not unclear and supported
+
+    def period(days: float, extremes: float) -> Dict[str, Any]:
+        return {"measured_air_mass_days": clean_float(days), "rate": clean_float(extremes / days) if days else None,
+                "extremes": clean_float(extremes)}
+
+    out: Dict[str, Any] = {"early": period(n0, e0), "late": period(n1, e1), "total_change": change}
+    loose, share_draws = False, 0
+    if reliable:
+        whole = total_draws[finite]
+        divisible = whole != 0
+        share_draws = int(divisible.sum())
     for k in COMPONENTS:
         share_ci = None
         if reliable:
-            whole = total_draws[finite]
-            share_ci = _interval(100 * part_draws[k][whole != 0] / whole[whole != 0], 2)
+            share_ci = interval(100 * part_draws[k][divisible] / whole[divisible], 2)
             loose = loose or bool(share_ci) and share_ci[1] - share_ci[0] > _LOOSE_SHARE
-        out[k] = {**_estimate(parts[k], part_draws.get(k)),
+        out[k] = {**estimate(parts[k], part_draws.get(k), p_values[k], scale),
                   "share_pct": clean_float(100 * parts[k] / total, 2) if defined and not near_zero else None,
                   "share_ci95": share_ci}
     if loose:
         cautions.append(f"The split is loose: at least one share has a 95% interval wider than {_LOOSE_SHARE} points.")
-    out.update(shares_reliable=reliable, bootstrap_draws_used=used, cautions=cautions)
+    out.update(shares_reliable=reliable, support=support, bootstrap_draws_used=used,
+               bootstrap_draws={"total_change": bootstrap_n if samples else 0, "components": used, "shares": share_draws},
+               inference=inference_method(samples, bootstrap_n, permutation_n, seed), cautions=cautions)
     return out
 
 
@@ -248,24 +294,27 @@ def _amount(value: float, sign: str = "") -> str:
 
 
 def _summary(name: str, days: Dict[str, Any], windows: Dict[str, Tuple[int, int]], outcome: Optional[str],
-             split: Optional[Dict[str, Any]]) -> List[str]:
-    """The main result for one class in plain English."""
+             split: Optional[Dict[str, Any]], coverage_note: Optional[str]) -> List[str]:
+    """The early-to-late result for one class in plain English."""
     if days["early_mean"] is None or days["late_mean"] is None:
         return []
     (a0, a1), (b0, b1) = windows["early"], windows["late"]
     lines = [f"{name} days per year: {_amount(days['early_mean'])} in {a0}-{a1}, {_amount(days['late_mean'])} in {b0}-{b1}."]
     if split is None:
         return lines
+    if coverage_note:
+        lines.append(coverage_note)
     what = _OUTCOME_NAMES[outcome]
     before, after, change = split["early"]["extremes"], split["late"]["extremes"], split["total_change"]
     if not before and not after:
         return lines + [f"No {what} on {name} days in either period."]
     ci = change["ci95"]
-    interval = f"95% CI {_amount(ci[0], '+')} to {_amount(ci[1], '+')}" if ci else "no CI"
+    certainty = (f"95% CI {_amount(ci[0], '+')} to {_amount(ci[1], '+')}, permutation p = {change['p_value']:.2g}" if ci
+                 else "no CI")
     lines.append(f"{what.capitalize()} on {name} days, per year: {_amount(before)} to {_amount(after)}, a change of "
-                 f"{_amount(change['change'], '+')} ({interval}).")
+                 f"{_amount(change['change'], '+')} ({certainty}).")
     parts = []
-    for key, source in (("frequency", "the number of those days"), ("within_type", f"the chance of {what} on them"),
+    for key, source in (("frequency", "the number of measured days of it"), ("within_type", f"the chance of {what} on them"),
                         ("interaction", "both together")):
         part = split[key]
         if part["change"] is None:
@@ -276,6 +325,37 @@ def _summary(name: str, days: Dict[str, Any], windows: Dict[str, Tuple[int, int]
             text += f" ({part['share_pct']:.0f}%, 95% CI {low:.0f} to {high:.0f}%)"
         parts.append(text)
     return lines + [f"Of that change: {', '.join(parts)}."]
+
+
+def _record_summary(name: str, entry: Dict[str, Any], years: Sequence[int], outcome: Optional[str]) -> List[str]:
+    """The same for a record without early and late periods: its overall counts, rate and coverage."""
+    days, span = entry["days_per_year"], f"{years[0]}-{years[-1]}" if len(years) > 1 else f"{years[0]}"
+    lines = [f"{name} days per year: {_amount(days['total'] / len(years))} on average in {span} ({len(years)} usable "
+             f"year{'s' if len(years) > 1 else ''}), {days['pct_of_known_days'] or 0:.0f}% of days with a known air mass."]
+    if outcome is not None:
+        what, rate = _OUTCOME_NAMES[outcome], entry["rate_per_air_mass_day"]["pooled"]["overall"]
+        covered = entry["weather_coverage"]["overall"]
+        if rate is None:
+            why = "did not occur" if covered["status"] == "absent" else "has no days with measured weather"
+            return lines + [f"{name} {why} in the usable years, so it has no rate of {what}."]
+        share = entry["share_of_all_extremes_pct"]["overall"]
+        lines.append(f"{what.capitalize()} on {100 * rate:.0f}% of {name} days"
+                     + (f", {share:.0f}% of all {what}" if share is not None else "")
+                     + f". Weather was measured on {covered['coverage_pct']:.0f}% of those days.")
+    return lines
+
+
+def _weather_coverage(occurred: np.ndarray, seen: np.ndarray, picks: Dict[str, List[int]]) -> Dict[str, Any]:
+    """How much of a class's days have a measured outcome, over the years used for extremes."""
+    out: Dict[str, Any] = {}
+    for key, i in picks.items():
+        total, measured = occurred[i].sum(), seen[i].sum()
+        out[key] = {"air_mass_days_per_year": clean_float(total / len(i)), "measured_days_per_year": clean_float(measured / len(i)),
+                    "coverage_pct": _ratio(measured, total, 100),
+                    "status": "absent" if not total else "measured" if measured else "no_weather"}
+    shares = [out[key]["coverage_pct"] for key in ("early", "late") if key in out]
+    out["shift"] = None not in shares and len(shares) == 2 and abs(shares[1] - shares[0]) > _COVERAGE_SHIFT
+    return out
 
 
 def compute_air_mass(
@@ -291,6 +371,7 @@ def compute_air_mass(
     early_period: Optional[Sequence[int]] = None,
     late_period: Optional[Sequence[int]] = None,
     bootstrap_n: int = 2000,
+    permutation_n: int = 2000,
     seed: int = 0,
     source_units: Union[str, Dict[str, Any]] = "imperial",
     display_units: str = "imperial",
@@ -320,20 +401,19 @@ def compute_air_mass(
         ``"all"``, ``"DJF"``, ``"MAM"``, ``"JJA"``, ``"SON"`` or a list of months. A
         season running through New Year is labelled by the year of its January.
     year_start, year_end:
-        Inclusive range. By default, the complete years that the files share.
+        Inclusive range. By default, from the first year in every file to the last one
+        whose season they all cover to its end.
     early_period, late_period:
         ``[first_year, last_year]`` to compare. By default, the first and last 30
         years of a usable record of at least 60 years.
-    bootstrap_n, seed:
-        Resamples of whole years, and the seed that makes them repeatable.
+    bootstrap_n, permutation_n, seed:
+        Resamples of whole years for the intervals, relabelings of them for the p-values,
+        and the seed that makes both repeatable.
     """
     name, months = _season_months(season)
     if not 0 <= min_valid_fraction <= 1:
         raise ValueError("min_valid_fraction must be between 0 and 1.")
-    if bootstrap_n != int(bootstrap_n) or not 100 <= bootstrap_n <= MAX_BOOTSTRAP:
-        raise ValueError(f"bootstrap_n must be a whole number from 100 to {MAX_BOOTSTRAP}.")
-    if seed != int(seed) or seed < 0:
-        raise ValueError("seed must be a whole number of at least 0.")
+    check_resampling(bootstrap_n, permutation_n, seed)
     if outcome is not None:
         outcome = "heavy" if outcome == "heavy_rain" else outcome
         if outcome not in WEATHER_CONDITIONS:
@@ -363,9 +443,7 @@ def compute_air_mass(
     if outcome is not None:
         cal = calendar if calendar is not None else DailyCalendar(rows, date_column=date_column)
     axis = _shared_axis(cal, known)
-    first, last = ((cal.first, cal.last) if cal is not None else
-                   (date.fromordinal(f(air_mass["days"])) for f in (min, max)))
-    y0, y1 = _analysis_period(first, last, known, year_start, year_end)
+    y0, y1 = _analysis_period(cal, air_mass, known, months, year_start, year_end)
     years, k = list(range(y0, y1 + 1)), len(classes)
     class_id = _class_ids(axis, known, classes)
     period_year, expected = _season_days(axis, months, y0, y1)
@@ -442,7 +520,7 @@ def compute_air_mass(
             "total": int(days[used, i].sum()),
             "pct_of_known_days": _ratio(days[used, i].sum(), days[used].sum(), 100), **stats}}
         table = {"days": series["values"], "days_trend_line": series["trend_line"], "days_smooth": series["gaussian_smooth"]}
-        split = None
+        split = coverage_note = None
         if outcome is not None:
             n, e = measured[:, i], extremes[:, i]
             rate = np.divide(e, n, out=np.full(n.size, np.nan), where=n > 0)
@@ -451,6 +529,9 @@ def compute_air_mass(
             r_stats, r_series = trend(rate, joint_usable)
             zero_years = [y for y in joint_usable if not n[y - y0]]
             entry["extremes_per_year"] = {"total": int(e[[y - y0 for y in joint_usable]].sum()), **e_stats}
+            coverage_of = _weather_coverage(
+                days[:, i], n, {"overall": [y - y0 for y in joint_usable], **(rows_of if windows else {})})
+            entry["weather_coverage"] = coverage_of
             entry["share_of_all_extremes_pct"] = pooled(e, all_extremes, 100)
             entry["rate_per_air_mass_day"] = {
                 "pooled": pooled(e, n), "years_without_air_mass_days": zero_years,
@@ -458,7 +539,17 @@ def compute_air_mass(
                 **{key: v for key, v in r_stats.items() if key not in ("early_mean", "late_mean")}}
             if windows:
                 split = decompose_change(*(a[rows_of[key]] for key in ("early", "late") for a in (n, e)),
-                                         bootstrap_n=int(bootstrap_n), seed=int(seed))
+                                         bootstrap_n, seed, permutation_n)
+                if coverage_of["shift"]:
+                    coverage_note = (
+                        f"Caution: weather was measured on {coverage_of['early']['coverage_pct']:.0f}% of {label} days in the "
+                        f"early period and {coverage_of['late']['coverage_pct']:.0f}% in the late one, so the change below "
+                        "partly reflects missing weather, not more or fewer days of it.")
+                    split["cautions"].insert(0, coverage_note)
+                    split["shares_reliable"] = False
+                    for part in COMPONENTS:
+                        split[part]["share_ci95"] = None
+                    split["bootstrap_draws"]["shares"] = 0
             entry["decomposition"] = split
             shown = set(joint_usable)
             table.update({
@@ -469,7 +560,9 @@ def compute_air_mass(
                 "rate_smooth": r_series["gaussian_smooth"],
                 "share_of_all_extremes_pct": [clean_float(share[y - y0]) if y in shown else None for y in years]})
         if windows:
-            summary += _summary(label, entry["days_per_year"], windows, outcome, split)
+            summary += _summary(label, entry["days_per_year"], windows, outcome, split, coverage_note)
+        else:
+            summary += _record_summary(label, entry, usable, outcome)
         if include_annual_values:
             entry["annual"] = {"columns": ["year", *table], "rows": [list(r) for r in zip(years, *table.values())]}
         by_class[c] = entry
@@ -482,7 +575,8 @@ def compute_air_mass(
     out: Dict[str, Any] = {
         "options": {"air_mass": "all" if str(target).strip().lower() == "all" else chosen[0], "outcome": outcome,
                     "season": name, "months": list(months), "period": [y0, y1], "display_units": display,
-                    "min_valid_fraction": min_valid_fraction, "bootstrap_n": int(bootstrap_n), "seed": int(seed)},
+                    "min_valid_fraction": min_valid_fraction, "bootstrap_n": int(bootstrap_n), "permutation_n": int(permutation_n),
+                    "seed": int(seed)},
         "summary": summary,
         "air_mass_file": {
             **{key: air_mass[key] for key in ("format", "station", "column")},
@@ -504,13 +598,15 @@ def compute_air_mass(
             "extremes / air-mass days, pooled over years; yearly_mean and the rate's trend weight each year equally, "
             "including years with few air-mass days.",
             "frequency + within_type + interaction = total_change. The parts can have opposite signs, so a share can be "
-            "negative or above 100%. The intervals resample whole years, treat years as independent, and take the cutoff "
-            "as fixed.", *weather.notes]
+            "negative or above 100%. frequency counts air-mass days with a measured outcome: check weather_coverage before "
+            "reading it as a change in the air mass.",
+            "Intervals resample whole years. P-values come from shuffling the early and late labels of whole years. Both "
+            "treat years as independent and the cutoff as fixed.", *weather.notes]
         if name != "all" and outcome in TEMPERATURE_EXTREMES:
             notes.append("Temperature cutoffs come from all days of the year, not only the chosen season.")
         if outcome == "heavy":
             notes.append("Heavy rain here means at least the threshold; the annual 'heavy' index means more than it.")
-    if _first_winter_month(months) < 13:
+    if first_winter_month(months) < 13:
         notes.append("This season runs through New Year and is labelled by the year of its January.")
     out.update(by_air_mass=by_class, significance_legend=legend, notes=notes)
     return out

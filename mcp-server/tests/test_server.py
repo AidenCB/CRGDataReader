@@ -403,6 +403,7 @@ async def test_air_mass_thresholds_and_months(client):
     ({"file": "alpha.csv", "outcome": "dry", "threshold": 1}, "no threshold"),
     ({"file": "annual.txt", "outcome": "hot"}, "daily data"),
     ({"bootstrap_n": 10**9}, "bootstrap_n"),
+    ({"permutation_n": 10**9}, "permutation_n"),
 ])
 async def test_bad_air_mass_requests_get_a_clear_error(client, args, message):
     text = await refused(client, "analyze_air_mass", **{"air_mass_file": "sub/alpha.cal3", **args})

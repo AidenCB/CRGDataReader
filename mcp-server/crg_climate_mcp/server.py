@@ -33,7 +33,7 @@ which accounts for autocorrelation between years.
 
 For runs of consecutive hot, dry or air-mass days, use analyze_spells. For yearly counts of air-mass days, which air \
 masses bring the extremes, and why those extremes changed, use analyze_air_mass; report its confidence intervals with \
-any share. Daily air-mass files (.cal3) belong in the air_mass_file of these two tools, not in the others.
+any share, and check weather_coverage before calling a frequency part a change in the air mass. Daily air-mass files (.cal3) belong in the air_mass_file of these two tools, not in the others.
 
 Files can be daily (GHCN-Daily, Local Climatological Data), monthly (GSOM, homogenized GHCNm v4) or annual (GSOY). \
 inspect_file reports the kind. Monthly and annual files are analysed by column: pass column (default: default_column from \
@@ -77,6 +77,10 @@ ThresholdKind = Annotated[Literal["percentile", "absolute"], Field(
 Baseline = Annotated[Optional[Year], Field(description=(
     "For temperature percentiles only. Give both ends of a fixed reference period, e.g. 1981 to 2010. "
     "By default only analysed years with at least 80% valid days contribute."))]
+BootstrapN = Annotated[int, Field(ge=100, le=10_000, description="Resamples of whole years, for the 95% intervals.")]
+PermutationN = Annotated[int, Field(ge=100, le=10_000, description=(
+    "Shuffles of the early and late labels of whole years, for the p-values. Every one is used if there are fewer."))]
+Seed = Annotated[int, Field(ge=0, le=2**32 - 1, description="The same seed gives the same intervals and p-values.")]
 Units = Annotated[Literal["imperial", "metric"], Field(description="Units for thresholds and results.")]
 
 
@@ -582,8 +586,9 @@ def build_server(folder: DataFolder) -> MCPServer:
             "First and last year of the early period. Default: the first 30 years of a record of at least 60."))] = None,
         late_period: Annotated[Optional[List[Year]], Field(min_length=2, max_length=2, description=(
             "First and last year of the late period. Default: the last 30 years."))] = None,
-        bootstrap_n: Annotated[int, Field(ge=100, le=10_000, description="Resamples of whole years.")] = 2000,
-        seed: Annotated[int, Field(ge=0, le=2**32 - 1, description="The same seed gives the same intervals.")] = 0,
+        bootstrap_n: BootstrapN = 2000,
+        permutation_n: PermutationN = 2000,
+        seed: Seed = 0,
         units: Units = "imperial",
         include_annual_values: Annotated[bool, Field(description=(
             "Also return every year's air-mass days, extremes, rate and share, with trend lines and 9-year "
@@ -593,14 +598,16 @@ def build_server(folder: DataFolder) -> MCPServer:
 
         With an outcome, the early-to-late change in extremes on an air mass is split into more days of it (frequency),
         a higher chance of extremes on those days (within_type), and both together (interaction). Each part has a 95%
-        interval from resampling whole years. Do not quote shares when shares_reliable is false. Years with under 80%
-        valid days are excluded and listed.
+        interval from resampling whole years and a p-value from shuffling them between the periods. frequency counts
+        days with measured weather, so check weather_coverage. Do not quote shares when shares_reliable is false. Years
+        with under 80% valid days are excluded and listed.
         """
         if months is not None and season != "all":
             raise ToolError("Give season or months, not both.")
         payload: dict[str, Any] = {
             "target": air_mass, "season": months or season, "year_start": year_start, "year_end": year_end,
-            "early_period": early_period, "late_period": late_period, "bootstrap_n": bootstrap_n, "seed": seed,
+            "early_period": early_period, "late_period": late_period, "bootstrap_n": bootstrap_n,
+            "permutation_n": permutation_n, "seed": seed,
             "display_units": units, "include_annual_values": include_annual_values,
         }
         has_baseline = baseline_start is not None or baseline_end is not None

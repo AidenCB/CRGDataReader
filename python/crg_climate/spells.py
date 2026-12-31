@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tu
 
 import numpy as np
 
-from ._util import DailyCalendar, clean_float, find_column, ordinal
+from ._util import SEASON_MONTHS, DailyCalendar, clean_float, find_column, last_complete_season, ordinal
 from .indices import (
     TEMPERATURE_EXTREMES,
     _period_slices,
@@ -105,11 +105,17 @@ def _ssc_labels(codes: Sequence[Optional[int]]) -> List[Optional[str]]:
 
 
 def _class_labels(values: Sequence[Any]) -> List[Optional[str]]:
-    """Canonical SSC classes where recognised, otherwise the file's own labels."""
+    """Canonical SSC classes where recognised, otherwise the file's own labels.
+
+    In a table that mixes class names with numbers, the numbers are read as in a table of numbers
+    alone: 66 is MT, and 8 or 80 is missing.
+    """
     cells = [None if v is None or str(v).strip().lower() in _MISSING_CLASS else v for v in values]
     codes = [_whole(v) for v in cells]
     if all(c is not None for c, v in zip(codes, cells) if v is not None):
         return _ssc_labels(codes)
+    if any(v is not None and _key(v) in _SSC_ALIASES for v in cells):
+        cells = [v if c is None else label for v, c, label in zip(cells, codes, _ssc_labels(codes))]
     spelling: Dict[str, str] = {}
     out: List[Optional[str]] = []
     for v in cells:
@@ -278,16 +284,19 @@ def _class_ids(axis: DailyCalendar, known: Dict[int, str], classes: Sequence[str
     return out
 
 
-def _analysis_period(first: date, last: date, known: Dict[int, str], year_start: Optional[int],
-                     year_end: Optional[int]) -> Tuple[int, int]:
-    """The years asked for. By default, from the first year in both records to the last complete
-    year of the one spanning ``first`` to ``last``."""
+def _analysis_period(cal: Optional[DailyCalendar], air_mass: Optional[Dict[str, Any]], known: Dict[int, str],
+                     months: Sequence[int], year_start: Optional[int], year_end: Optional[int]) -> Tuple[int, int]:
+    """The years asked for. By default, from the first year in both files to the last year whose
+    season both files cover to its end. A record too short for that keeps its first year."""
     y0, y1 = year_start, year_end
+    spans = [(cal.first, cal.last)] if cal is not None else []
+    if air_mass:
+        spans.append(tuple(date.fromordinal(f(air_mass["days"])) for f in (min, max)))
     if y0 is None:
-        y0 = max([first.year] + ([date.fromordinal(min(known)).year] if known else []))
+        y0 = max([first.year for first, _ in spans] + ([date.fromordinal(min(known)).year] if known else []))
     if y1 is None:
-        complete = last.year if (last.month, last.day) == (12, 31) else last.year - 1
-        y1 = min([max(complete, first.year)] + ([date.fromordinal(max(known)).year] if known else []))
+        y1 = min([max(last_complete_season(last, months), first.year) for first, last in spans]
+                 + ([date.fromordinal(max(known)).year] if known else []))
     y0, y1 = int(y0), int(y1)
     if y1 < y0:
         raise ValueError("year_end must be the same as or later than year_start."
@@ -569,7 +578,7 @@ def compute_spells(
         One that the station cannot support is reported, not fatal.
     year_start, year_end:
         Inclusive range. By default, from the first year in both files to the
-        station's last complete year.
+        last one whose season both cover to its end.
     percentile, baseline:
         Cutoff for hot days and warm nights. The cold conditions use
         ``100 - percentile``. Percentile rules are those of :func:`compute_annual_index`.
@@ -603,7 +612,8 @@ def compute_spells(
     known, classes = _known_classes(air_mass)
     target, is_air_mass = _resolve_target(target, classes)
     axis = _shared_axis(cal, known)
-    y0, y1 = _analysis_period(cal.first, cal.last, known, year_start, year_end)
+    y0, y1 = _analysis_period(cal, air_mass, known, SEASON_MONTHS["Annual" if season == "all" else season], year_start,
+                              year_end)
 
     def condition(name: str) -> _Condition:
         extreme = TEMPERATURE_EXTREMES.get(name)

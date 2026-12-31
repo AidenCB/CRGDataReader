@@ -11,6 +11,7 @@ from crg_climate import (
     analyze_trends,
     compute_air_mass,
     compute_annual_index,
+    compute_spells,
     decompose_change,
     parse_air_mass_text,
     worker_api,
@@ -89,6 +90,39 @@ def test_default_period_leaves_out_a_partial_last_year():
     assert compute_air_mass(air)["options"]["period"] == [2001, 2003]
     _, longer = make("2000-01-01", "2006-12-31", lambda d: "MT")
     assert compute_air_mass(longer, rows=rows, outcome="hot")["options"]["period"] == [2001, 2003]
+    # Weather that runs on to December does not complete the air-mass file's last year.
+    more_rows, _ = make("2001-01-01", "2004-12-31", lambda d: "MT")
+    assert compute_air_mass(air, rows=more_rows, outcome="hot")["options"]["period"] == [2001, 2003]
+    # A missing code on the last day still completes the year. Summer 2004 was over by November.
+    _, coded = make("2001-01-01", "2004-12-31", lambda d: None if d == date(2004, 12, 31) else "MT")
+    assert compute_air_mass(coded)["options"]["period"] == [2001, 2004]
+    assert compute_air_mass(air, season="JJA")["options"]["period"] == [2001, 2004]
+    assert compute_air_mass(air, season="SON")["options"]["period"] == [2001, 2004]
+    assert compute_air_mass(air, season=[11, 12, 1])["options"]["period"] == [2001, 2004]
+
+
+def test_a_single_complete_winter_is_enough():
+    _, air = make("2000-12-01", "2001-02-28", lambda d: "MT" if d.day <= 10 else "DP")
+    out = compute_air_mass(air, "MT", season="DJF")
+    assert out["options"]["period"] == [2000, 2001] and out["coverage"]["air_mass"]["years_used"] == 1
+    assert out["by_air_mass"]["MT"]["days_per_year"]["total"] == 30
+    assert out["summary"] == [
+        "Moist Tropical days per year: 30.0 on average in 2001 (1 usable year), 33% of days with a known air mass."]
+
+
+def test_cutoffs_have_no_interpolation_error():
+    """The 7th percentile of 22 zeros and 279 tens is 0, which NumPy gives as 3.6e-14."""
+    rows, air = make("2001-01-01", "2001-12-31", lambda d: "DP",
+                     TMAX=lambda d: None if day_of_year(d) > 301 else 0 if day_of_year(d) <= 22 else 10)
+    threshold = {"mode": "percentile", "value": 7}
+    index = compute_annual_index(rows, COLUMNS, "cold_days", threshold=threshold)
+    custom = compute_annual_index(rows, COLUMNS, "custom", custom_index={
+        "column": "TMAX", "aggregation": "days_below", "threshold": threshold})
+    split = compute_air_mass(air, "DP", rows, COLUMNS, "cold_days", threshold)
+    spells = compute_spells(rows, COLUMNS, "cold_days", outcomes=["cold_days"], percentile=93)
+    assert index["cutoff"]["source_value"] == 0
+    assert index["values"] == custom["values"] == [0]
+    assert split["by_air_mass"]["DP"]["extremes_per_year"]["total"] == spells["spell_length_summary"]["total"] == 0
 
 
 def test_matches_a_naive_day_by_day_count():
@@ -260,8 +294,8 @@ def test_a_winter_season_is_labelled_by_january():
 def test_decomposition_by_hand():
     # 10 days at a rate of 0.2, then 15 days at a rate of 0.4.
     out = decompose_change([8, 12], [1, 3], [15, 15], [5, 7])
-    assert out["early"] == {"air_mass_days": 10, "rate": 0.2, "extremes": 2}
-    assert out["late"] == {"air_mass_days": 15, "rate": 0.4, "extremes": 6}
+    assert out["early"] == {"measured_air_mass_days": 10, "rate": 0.2, "extremes": 2}
+    assert out["late"] == {"measured_air_mass_days": 15, "rate": 0.4, "extremes": 6}
     assert out["total_change"]["change"] == 4
     assert [out[k]["change"] for k in PARTS] == [1, 2, 1]
     assert [out[k]["share_pct"] for k in PARTS] == [25, 50, 25]
@@ -346,6 +380,106 @@ def test_resamples_without_the_air_mass_are_left_out():
     assert 250 < out["bootstrap_draws_used"] < 400
     assert any("resamples held none of it" in c for c in out["cautions"])
     assert None not in out["frequency"]["ci95"]
+    # One early year with the air mass, resampled again and again, cannot support shares.
+    assert out["support"]["early_exposed_years"] == 1 and out["support"]["late_exposed_years"] == 10
+    assert out["bootstrap_draws"] == {"total_change": 500, "components": out["bootstrap_draws_used"], "shares": 0}
+    assert not out["shares_reliable"] and all(out[k]["share_ci95"] is None for k in PARTS)
+    assert any("too few years" in c for c in out["cautions"])
+
+
+# --- calibrated inference --------------------------------------------------
+
+
+def test_a_sparse_early_period_is_not_significant():
+    """No event in 5 years against 6 in 30: every bootstrap change is positive, yet Fisher's exact p is 0.561."""
+    out = decompose_change([10] * 5, [0] * 5, [10] * 30, [1] * 6 + [0] * 24)
+    total = out["total_change"]
+    assert total["change"] == pytest.approx(0.2) and total["ci95"][0] > 0
+    assert total["p_value"] == pytest.approx(0.561, abs=0.04)
+    assert not out["shares_reliable"] and out["within_type"]["share_ci95"] is None
+    assert out["inference"] == {"bootstrap_n": 2000, "permutations": 2000, "permutation_test": "monte_carlo", "seed": 0}
+
+
+def test_small_records_use_every_relabeling():
+    # Only the observed labels and their mirror image are as extreme, among C(10, 5) = 252.
+    out = decompose_change([10] * 5, [0, 1, 2, 1, 0], [10] * 5, [5, 6, 7, 6, 5])
+    assert out["inference"]["permutation_test"] == "exact" and out["inference"]["permutations"] == 252
+    assert out["total_change"]["p_value"] == pytest.approx(2 / 252)
+    assert out["frequency"]["p_value"] == 1
+
+
+def test_p_values_are_calibrated_when_nothing_changed():
+    """At the 5% level, about 5% of records without a change may look significant."""
+    rng = np.random.default_rng(11)
+    trials = 400
+
+    def false_alarms(early_years, late_years, days, rate, part):
+        count = 0
+        for seed in range(trials):
+            n0, n1 = (rng.poisson(d, y) for d, y in zip(days, (early_years, late_years)))
+            out = decompose_change(n0, rng.binomial(n0, rate), n1, rng.binomial(n1, rate), 100, seed, 200)
+            count += (out[part]["p_value"] or 1) <= 0.05
+        return count / trials
+
+    # Four standard errors above 5% is 9.4%. The share of bootstrap draws across zero gave up to 29%.
+    assert false_alarms(5, 30, (10, 10), 0.02, "total_change") < 0.094
+    assert false_alarms(30, 30, (15, 15), 0.2, "total_change") < 0.094
+    # Twice the days at the same rate: only the frequency part is real.
+    assert false_alarms(30, 30, (15, 30), 0.2, "within_type") < 0.094
+    assert false_alarms(30, 30, (15, 30), 0.2, "interaction") < 0.094
+
+
+def test_float_error_is_not_a_sign():
+    days = [3, 6, 9, 12, 15, 21, 27, 33]
+    out = decompose_change(days, [d / 3 for d in days], days[::-1], [d / 3 for d in days[::-1]])
+    assert out["within_type"]["change"] == 0 and out["within_type"]["ci95"] == [0, 0]
+    assert out["within_type"]["sign_consistency_pct"] == 100 and out["within_type"]["p_value"] == 1
+
+
+@pytest.mark.parametrize("args,message", [
+    (([1], [2], [3], [1]), "no more extremes than days"), (([-1], [0], [3], [1]), "at least 0"),
+    (([float("nan")], [0], [3], [1]), "finite"), (([5, None], [1, 1], [3], [1]), "finite"),
+    ((["x"], [0], [3], [1]), "numbers"), (([[5]], [[1]], [3], [1]), "every year"), (([], [], [3], [1]), "every year"),
+    (([5, 5], [1], [3], [1]), "every year"), (([5], [1], [3], [1], 50), "bootstrap_n"),
+    (([5], [1], [3], [1], 100, -1), "seed"), (([5], [1], [3], [1], 100, 0, 10**6), "permutation_n"),
+])
+def test_impossible_counts_are_refused(args, message):
+    with pytest.raises(ValueError, match=message):
+        decompose_change(*args)
+
+
+def test_missing_weather_is_not_a_change_in_the_air_mass():
+    """30 hot Moist Tropical days every year, but the early years measured only 15 of them."""
+    def tmax(d):
+        n = day_of_year(d)
+        return None if d.year < 2006 and n <= 15 or d.year >= 2006 and 200 <= n < 215 else 95 if n <= 30 else 80
+
+    rows, air = make("2001-01-01", "2010-12-31", lambda d: "MT" if day_of_year(d) <= 30 else "DM", TMAX=tmax)
+    options = dict(rows=rows, columns=COLUMNS, outcome="hot", threshold=FIXED, early_period=[2001, 2005],
+                   late_period=[2006, 2010])
+    out = compute_air_mass(air, "MT", **options)
+    entry = out["by_air_mass"]["MT"]
+    assert (entry["days_per_year"]["early_mean"], entry["days_per_year"]["late_mean"]) == (30, 30)
+    coverage, split = entry["weather_coverage"], entry["decomposition"]
+    assert (coverage["early"]["coverage_pct"], coverage["late"]["coverage_pct"], coverage["shift"]) == (50, 100, True)
+    assert out["periods"]["early"]["known_days_per_year"] == out["periods"]["late"]["known_days_per_year"]
+    # The arithmetic over measured days stays, but no share is offered for it.
+    assert [split[k]["change"] for k in PARTS] == [15, 0, 0]
+    assert split["early"]["measured_air_mass_days"] == 15
+    assert not split["shares_reliable"] and split["frequency"]["share_ci95"] is None
+    caution = "weather was measured on 50% of Moist Tropical days in the early period and 100% in the late one"
+    assert caution in split["cautions"][0] and any(caution in line for line in out["summary"])
+
+    # With none of them measured, the air mass still occurred. Dry Tropical never did.
+    for r in rows:
+        if int(r["DATE"][:4]) < 2006 and day_of_year(date.fromisoformat(r["DATE"])) <= 30:
+            r["TMAX"] = None
+    unseen = compute_air_mass(air, "MT", **options)["by_air_mass"]["MT"]
+    assert unseen["weather_coverage"]["early"]["status"] == "no_weather" and unseen["weather_coverage"]["shift"]
+    assert not any("did not occur" in c for c in unseen["decomposition"]["cautions"])
+    _, other = make("2001-01-01", "2010-12-31", lambda d: "DT" if d.year > 2005 and d.day == 1 else "DM")
+    absent = compute_air_mass(other, "DT", **options)["by_air_mass"]["DT"]["weather_coverage"]
+    assert absent["early"]["status"] == "absent" and absent["early"]["coverage_pct"] is None and not absent["shift"]
 
 
 def test_early_and_late_periods():
@@ -366,6 +500,9 @@ def test_early_and_late_periods():
     short = compute_air_mass(air, "MT", rows, COLUMNS, "hot", FIXED, year_start=1960)
     assert short["periods"] is None and short["by_air_mass"]["MT"]["decomposition"] is None
     assert any("under 60 years" in n for n in short["notes"])
+    assert short["summary"] == [
+        "Moist Tropical days per year: 46.2 on average in 1960-2012 (53 usable years), 13% of days with a known air mass.",
+        "Hot days on 42% of Moist Tropical days, 100% of all hot days. Weather was measured on 100% of those days."]
 
 
 def test_periods_with_gaps_say_so():
@@ -405,6 +542,7 @@ def test_invalid_options_are_refused(options, message):
 
 
 def test_worker_endpoint():
+    assert "api_air_mass" in worker_api.__all__
     rows, _ = make("2001-01-01", "2003-12-31", lambda d: "MT")
     text = "".join(f"LGA {d:%Y%m%d} {60 if d.month < 9 else 10}\n" for d in calendar_days("2001-01-01", "2003-12-31"))
     counts = json.loads(worker_api.api_air_mass({"air_mass_text": text, "air_mass_filename": "a.cal3", "target": "MT"}))

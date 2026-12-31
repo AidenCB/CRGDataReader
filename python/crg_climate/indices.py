@@ -157,6 +157,14 @@ def convert_precip(x: Any, from_unit: str, to_unit: str) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _percentile_cutoff(pool: np.ndarray, percentile: float) -> float:
+    """A percentile without interpolation error (0, not 3.6e-14), which a strict > or < would treat as real.
+
+    Every comparison uses this value, and it is the ``source_value`` reported, so all tools count the same days.
+    """
+    return clean_float(np.percentile(pool, percentile))
+
+
 def _percentile_pool(arr: np.ndarray, slices: Dict[int, slice], variable: str, y0: int, y1: int) -> np.ndarray:
     selected = np.zeros(arr.size, dtype=bool)
     for segment in slices.values():
@@ -356,7 +364,7 @@ def _custom_values(spec, variable, arr, years, eligible, src, disp, notes):
         if not 0 < number < 100:
             raise ValueError("Percentile must be between 0 and 100.")
         pool = _percentile_pool(arr, eligible, variable, years[0], years[-1])
-        cut = float(np.percentile(pool, number))
+        cut = _percentile_cutoff(pool, number)
         notes.append(f"The {ordinal(number)} percentile uses {pool.size} valid daily observations "
                      "from eligible periods at this station.")
     elif mode == "fixed":
@@ -676,7 +684,7 @@ def compute_annual_index(
             pool_slices = (cal.year_slices(max(p0, cal.first.year), min(p1, cal.last.year))
                            if baseline_kind else eligible)
             pool = _percentile_pool(arr, pool_slices, variable, p0, p1)
-            cut_src = float(np.percentile(pool, t["value"]))
+            cut_src = _percentile_cutoff(pool, t["value"])
             source = {"record": "full record", "years": "baseline"}.get(baseline_kind, "eligible years")
             notes.append(f"Cutoff is the {ordinal(t['value'])} percentile of {pool.size} daily {variable} values "
                          f"from the {source} ({p0}-{p1}).")

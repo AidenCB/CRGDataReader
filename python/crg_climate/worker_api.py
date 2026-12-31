@@ -40,6 +40,7 @@ __all__ = [
     "api_split_trends",
     "api_cycles",
     "api_spells",
+    "api_air_mass",
     "api_compare_all",
     "api_sync_station",
     "api_clear_cache",
@@ -568,7 +569,7 @@ def api_spells(p: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _AIR_MASS_KEYS = ("target", "outcome", "threshold", "season", "year_start", "year_end", "early_period", "late_period",
-                  "bootstrap_n", "seed", "display_units", "min_valid_fraction", "include_annual_values")
+                  "bootstrap_n", "permutation_n", "seed", "display_units", "min_valid_fraction", "include_annual_values")
 
 
 @_endpoint
@@ -576,8 +577,8 @@ def api_air_mass(p: Dict[str, Any]) -> Dict[str, Any]:
     """Yearly air-mass days and the extremes on them. Payload: ``{air_mass_text,
     air_mass_filename?, station?|station_id?, target?, outcome?, threshold?,
     season?, year_start?, year_end?, early_period?, late_period?, bootstrap_n?,
-    seed?, display_units?, min_valid_fraction?, include_annual_values?}``. The
-    station is only needed with an ``outcome``.
+    permutation_n?, seed?, display_units?, min_valid_fraction?,
+    include_annual_values?}``. The station is only needed with an ``outcome``.
     See :func:`crg_climate.air_mass.compute_air_mass`."""
     if p.get("air_mass_text") is None:
         raise ValueError("Provide 'air_mass_text'.")

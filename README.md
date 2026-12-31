@@ -68,7 +68,7 @@ Hot and cold day cutoffs can use a fixed reference period (for example 1981–20
 
 `analyze_spells` works on weather alone, or with daily air masses from a [Spatial Synoptic Classification](https://sheridan.geog.kent.edu/ssc.html) `.cal3` file or a table with `DATE` and `AIR_MASS` columns. A missing day always ends a run.
 
-`analyze_air_mass` needs such an air-mass file, and daily weather too if you choose an `outcome` such as `warm_nights` or `heavy`. For each air mass it gives yearly days, extremes and extremes per air-mass day, each with trends. It then splits the change in extremes between an early and a late period (by default the first and last 30 years) into three parts that add up to the total: the number of days of the air mass, the chance of extremes on those days, and both together. The 95% intervals come from resampling whole years, and a split too uncertain to rely on is flagged.
+`analyze_air_mass` needs such an air-mass file, and daily weather too if you choose an `outcome` such as `warm_nights` or `heavy`. For each air mass it gives yearly days, extremes and extremes per air-mass day, each with trends. It then splits the change in extremes between an early and a late period (by default the first and last 30 years) into three parts that add up to the total: the number of days of the air mass, the chance of extremes on those days, and both together. The 95% intervals come from resampling whole years, and the p-values from shuffling whole years between the two periods. A split too uncertain to rely on is flagged, and so is one where missing weather could pass for a change in the air mass.
 
 ### Setup
 

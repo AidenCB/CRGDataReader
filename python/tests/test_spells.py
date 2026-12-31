@@ -7,7 +7,7 @@ import random
 import numpy as np
 import pytest
 
-from crg_climate import compute_spells, parse_air_mass_text, spell_days, worker_api
+from crg_climate import compute_air_mass, compute_spells, parse_air_mass_text, spell_days, worker_api
 
 COLUMNS = ["DATE", "TMAX", "TMIN", "PRCP"]
 CODES = {"DM": 10, "DP": 20, "DT": 30, "MM": 40, "MP": 50, "MT": 60, "TR": 70, None: 80}
@@ -333,6 +333,11 @@ def test_default_period_covers_both_files_and_complete_years():
     _, cal3 = make("2001-06-01", ["MT", "DM"] * 700 + [None] * 900)
     assert spells(rows, cal3, year_start=None, year_end=None)["options"]["period"] == [2001, 2003]
     assert spells(rows, target="dry", year_start=None, year_end=None)["options"]["period"] == [2000, 2003]
+    # An air-mass file that stops in November does not complete that year, but its summer is over.
+    _, partial = make("2001-01-01", ["MT", "DM"] * 516)  # ends in October 2003
+    assert spells(rows, partial, year_start=None, year_end=None)["options"]["period"] == [2001, 2002]
+    assert spells(rows, partial, year_start=None, year_end=None, season="JJA")["options"]["period"] == [2001, 2003]
+    assert spells(rows, target="dry", year_start=None, year_end=None, season="DJF")["options"]["period"] == [2000, 2003]
     _, later = make("2010-01-01", ["MT", "DM"])
     with pytest.raises(ValueError, match="share no complete years"):
         spells(rows, later, year_start=None, year_end=None)
@@ -365,6 +370,25 @@ def test_delimited_air_mass_tables(text):
     parsed = parse_air_mass_text(text, "x.csv")
     assert days_of(parsed) == ["MT", "DP", None, "TR"]
     assert parsed["format"] == "table"
+
+
+@pytest.mark.parametrize("values,expected", [
+    (["MT", "DP", 8], ["MT", "DP", None]), (["MT", "DP", 80], ["MT", "DP", None]), (["MT", "Dry Polar", 99], ["MT", "DP", None]),
+    (["MT", "MT+", "MT++", 66, 67, "80.0"], ["MT"] * 5 + [None]), (["front", 6, 2, 8], ["front", "MT", "DP", None]),
+    (["Onshore", "Offshore", 8], ["Onshore", "Offshore", "8"]),  # not SSC, so 8 is a label
+])
+def test_numbers_among_class_names_are_read_as_ssc_codes(values, expected):
+    text = "DATE,SSC\n" + "".join(f"2001-01-{i:02d},{v}\n" for i, v in enumerate(values, start=1))
+    assert days_of(parse_air_mass_text(text, "x.csv")) == expected
+
+
+def test_missing_codes_in_a_mixed_table_count_against_the_year():
+    first = date(2001, 1, 1)
+    text = "DATE,SSC\n" + "".join(f"{first + timedelta(days=i)},{('MT', 'DP', 8)[i % 3]}\n" for i in range(365))
+    with pytest.raises(ValueError, match="No year in 2001-2001 has 80%"):
+        compute_air_mass(parse_air_mass_text(text, "x.csv"))
+    with pytest.raises(ValueError, match="mix one and two digits"):
+        parse_air_mass_text("DATE,SSC\n2001-01-01,MT\n2001-01-02,6\n2001-01-03,66\n", "x.csv")
 
 
 def test_other_classifications_keep_their_labels():
