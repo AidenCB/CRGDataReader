@@ -13,7 +13,7 @@ Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Py
 </p>
 
 <p>
-  <img src="docs/screenshots/cycles-wavelet.png" alt="Detrended LaGuardia Hot Days, 1940–2026. The MESA spectrum peaks near 3.4 years below the 95% red-noise threshold. A Morlet wavelet scalogram shows a localized patch of high power near 2010." width="1440" height="1243" />
+  <img src="docs/screenshots/cycles-wavelet.png" alt="Detrended LaGuardia Hot Days, 1940–2026. The MESA spectrum peaks near 3.4 years below the 95% red-noise threshold. A Morlet wavelet scalogram shows a localized patch of high power near 2010." width="1440" height="1390" />
   <br />
   <em>No spectral peak clears the 95% red-noise threshold over the full record. The wavelet analysis shows significant power at periods of 2.2–3.1 years, mainly during 2002–2013.</em>
 </p>
