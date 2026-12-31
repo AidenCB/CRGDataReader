@@ -1,5 +1,5 @@
-import { EXTREMES, INDEX_VARIABLE, isExtreme, MM_PER_INCH, ordinal, precipUnit, tempUnit, tidy } from '../lib/format';
-import type { AnyIndexType, CustomAggregation, IndexType, UnitSystem } from '../types';
+import { EN_DASH, EXTREMES, fmtNum, INDEX_VARIABLE, isExtreme, MM_PER_INCH, ordinal, precipUnit, tempUnit, tidy } from '../lib/format';
+import type { AnyIndexType, CustomAggregation, ExtremeType, IndexCutoff, IndexType, UnitSystem } from '../types';
 import { isNumericType, valueColumnName, type SheetColumn } from './sheet';
 import { stationGroup, type AppState, type CustomIndexSettings, type Scope, type Settings, type StationMeta } from './store';
 
@@ -39,8 +39,58 @@ export function thresholdDisplay(t: { value: number; unit: string | null }, unit
   }
 }
 
+/** The engine's temperature threshold for an extreme: a fixed temperature, or a percentile and its baseline. */
+export function extremeThreshold(it: ExtremeType, s: Settings) {
+  const e = s.extremes;
+  if (e.mode === 'fixed') return { mode: 'fixed', value: e.fixed[it].value, unit: e.fixed[it].unit };
+  const percentile = { mode: 'percentile', value: s.thresholds[it] };
+  if (e.baseline === 'record') return { ...percentile, baseline: 'record' };
+  if (e.baseline === 'custom') return { ...percentile, baseline: [e.baselineYears.start, e.baselineYears.end] };
+  return percentile;
+}
+
+/** ">90°F", ">95th, full record" or ">95th, 1981–2010": the active definition, before any result. */
+export function extremeCutoffShort(it: ExtremeType, s: Settings): string {
+  const { comparison } = EXTREMES[it];
+  const e = s.extremes;
+  if (e.mode === 'fixed') return `${comparison}${tidy(thresholdDisplay(e.fixed[it], s.units), 1)}${tempUnit(s.units)}`;
+  const base = e.baseline === 'record' ? ', full record'
+    : e.baseline === 'custom' ? `, ${e.baselineYears.start}${EN_DASH}${e.baselineYears.end}` : '';
+  return `${comparison}${ordinal(s.thresholds[it])}${base}`;
+}
+
+/** A sentence on where a temperature-extreme cutoff came from, from the engine's result. */
+export function extremeCutoffNote(variable: string, cutoff: IndexCutoff, yearStart: number, yearEnd: number): string {
+  const level = `${variable} ${cutoff.comparison ?? ''} ${fmtNum(cutoff.value, 1)}${cutoff.unit ?? ''}`;
+  if (cutoff.mode === 'fixed') return `Counts days with ${level}, a fixed cutoff that does not depend on the years analyzed.`;
+  const pct = `the ${ordinal(cutoff.percentile ?? 0)} percentile`;
+  const [b0, b1] = cutoff.baseline ?? [yearStart, yearEnd];
+  if (cutoff.baseline_kind === 'record') return `${level} is ${pct} of every daily value in this station's full record (${b0}${EN_DASH}${b1}).`;
+  if (cutoff.baseline_kind === 'years') return `${level} is ${pct} of daily values in the ${b0}${EN_DASH}${b1} baseline.`;
+  return `${level} is ${pct} of daily values from valid years in ${b0}${EN_DASH}${b1}.`;
+}
+
+/** How Compare All's stations got their cutoffs. */
+export function extremeCompareNote(it: ExtremeType, s: Settings): string {
+  const e = s.extremes;
+  if (e.mode === 'fixed') return `fixed cutoff ${EXTREMES[it].variable} ${extremeCutoffShort(it, s)} at every station`;
+  const pct = `${ordinal(s.thresholds[it])} percentile`;
+  if (e.baseline === 'record') return `${pct} of each station's full record`;
+  if (e.baseline === 'custom') return `${pct} of each station's ${e.baselineYears.start}${EN_DASH}${e.baselineYears.end} baseline`;
+  return `${pct} of each station's common-period days`;
+}
+
+/** A file-name tag for a non-default cutoff: "fixed90F", "p5_record", "p95_1981-2010"; empty otherwise. */
+export function extremeFileTag(it: ExtremeType, s: Settings): string {
+  const e = s.extremes;
+  if (e.mode === 'fixed') return `fixed${tidy(thresholdDisplay(e.fixed[it], s.units), 1)}${s.units === 'metric' ? 'C' : 'F'}`;
+  if (e.baseline === 'record') return `p${tidy(s.thresholds[it])}_record`;
+  if (e.baseline === 'custom') return `p${tidy(s.thresholds[it])}_${e.baselineYears.start}-${e.baselineYears.end}`;
+  return '';
+}
+
 export function indexLabel(it: IndexType, s: Settings): string {
-  if (isExtreme(it)) return `${EXTREMES[it].label} (${EXTREMES[it].comparison}${ordinal(s.thresholds[it])})`;
+  if (isExtreme(it)) return `${EXTREMES[it].label} (${extremeCutoffShort(it, s)})`;
   if (it === 'custom') return 'Custom Index';
   if (it === 'prcp') return 'Annual Precip';
   const amount = tidy(thresholdDisplay(s.thresholds[it], s.units));
@@ -116,6 +166,7 @@ export function indexOptions(it: AnyIndexType, s: Settings, analyzed: string | n
   const value_column = analyzed ?? undefined;
   if (it === 'monthly') return { value_column, season: s.monthlySeason };
   if (it === 'annual_series') return { threshold: null, value_column };
+  if (isExtreme(it)) return { threshold: extremeThreshold(it, s) };
   if (it !== 'custom') {
     return { threshold: it === 'prcp' ? null : s.thresholds[it] };
   }

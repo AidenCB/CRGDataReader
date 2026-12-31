@@ -16,7 +16,7 @@ from mcp import Client, StdioServerParameters
 
 from crg_climate_mcp import data_folder
 from crg_climate_mcp.data_folder import DataFolder, DataFolderError
-from crg_climate_mcp.server import build_server
+from crg_climate_mcp.server import _month_gaps, build_server
 
 SECRET = "TOP-SECRET-VALUE"
 
@@ -195,6 +195,7 @@ async def test_thresholds(client):
         return (await ok(client, "analyze_trend", file="alpha.csv", **args))["index"]
 
     assert (await cutoff(baseline_start=1981, baseline_end=1990))["cutoff"]["baseline"] == [1981, 1990]
+    assert (await cutoff())["years_missing_whole_months"] == []
     assert (await cutoff(threshold=80, threshold_kind="absolute"))["cutoff"]["value"] == 80
     metric = (await cutoff(threshold=30, threshold_kind="absolute", units="metric"))["cutoff"]
     assert (metric["value"], metric["source_value"]) == (30, 86)
@@ -422,3 +423,7 @@ async def test_annual_summary_and_lcd_files(summary_client):
 ])
 async def test_bad_summary_requests_get_a_clear_error(summary_client, tool, args, message):
     assert message in await refused(summary_client, tool, **args)
+
+
+def test_month_gaps_name_years_kept_without_whole_months():
+    assert _month_gaps([{"year": 1935, "months": [1, 2]}, {"year": 1936, "months": [12]}]) == ["1935: Jan, Feb", "1936: Dec"]

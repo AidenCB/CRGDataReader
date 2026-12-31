@@ -1,15 +1,15 @@
 import { useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, axisTitle, baseLayout, C, CHART_HEIGHT, SERIES_COLORS, yHeader } from '../lib/chartTheme';
-import { downloadText, yearValueText } from '../lib/download';
-import { INDEX_ORDER, safeFileName } from '../lib/format';
+import { anclimText, downloadText, yearValueText } from '../lib/download';
+import { INDEX_ORDER, isExtreme, safeFileName } from '../lib/format';
 import { revisions } from '../state/quality';
 import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
 import { scopeKey, useAnalyses, useAnalysis, type AnalysisRequest } from '../state/useAnalysis';
 import type { AnyIndexType, CycleSeries, CyclesResult, IndexType, MesaResult, WaveletResult } from '../types';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
-import { CompareGroupSelect, CustomIndexBuilder, SeriesControls } from './IndexControls';
-import { customIssue, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable, seriesColumn } from '../state/indices';
+import { AnclimExport, CompareGroupSelect, CustomIndexBuilder, SeriesControls } from './IndexControls';
+import { customIssue, extremeFileTag, hasVariable, indexColumns, indexLabel, indexOptions, indexVariable, seriesColumn } from '../state/indices';
 
 const MIN_P = 2;
 const MAX_P = 32;
@@ -217,7 +217,13 @@ function useCtx() {
   return { s: state.settings, scope, columnOf: (st: StationMeta) => seriesColumn(state, scope, st) };
 }
 
-function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; exportSeries: (() => void) | null } {
+/** Downloads of the analyzed series: the legacy .txt with a header, and headerless ANCLIM lines. */
+interface SeriesExport {
+  txt: () => void;
+  anclim: (fillMissing: boolean) => void;
+}
+
+function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; exportSeries: SeriesExport | null } {
   const ctx = useCtx();
   const mesaRef = useRef<PlotHandle>(null);
   const cwtRef = useRef<PlotHandle>(null);
@@ -312,12 +318,14 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   const where = `at ${st.name}`;
   const { column, aggregation, season } = ctx.s.customIndex;
   const analyzed = ctx.columnOf(st);
-  const name = it === 'custom' ? `${column}_${aggregation}_${season}` : it === 'monthly' ? `${analyzed}_${ctx.s.monthlySeason}` : it;
+  const name = it === 'custom' ? `${column}_${aggregation}_${season}` : it === 'monthly' ? `${analyzed}_${ctx.s.monthlySeason}`
+    : isExtreme(it) ? [it, extremeFileTag(it, ctx.s)].filter(Boolean).join('_') : it;
   const fileBase = safeFileName(`${st.name}_${name}_${series}_${ctx.scope.yearStart}-${ctx.scope.yearEnd}`);
   const interp = r?.mesa?.interpolated_years ?? [];
 
-  const exportSeries = () => {
-    if (r) downloadText(`${fileBase}.txt`, yearValueText(r.series.years, r.series.values));
+  const exportSeries: SeriesExport | null = r && {
+    txt: () => downloadText(`${fileBase}.txt`, yearValueText(r.series.years, r.series.values)),
+    anclim: (fill) => downloadText(`${fileBase}_anclim.txt`, anclimText(r.series.years, r.series.values, fill)),
   };
 
   let body: ReactNode;
@@ -398,11 +406,11 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
     );
   }
 
-  return { body, exportSeries: r ? exportSeries : null };
+  return { body, exportSeries };
 }
 
 /** Single-station view; the shared controls row receives its export action. */
-function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexType; children: (exportSeries: (() => void) | null) => ReactNode }) {
+function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexType; children: (exportSeries: SeriesExport | null) => ReactNode }) {
   const { body, exportSeries } = useSingleCycles(st, it);
   return (
     <>
@@ -475,7 +483,7 @@ export function CyclesTab() {
   const it: AnyIndexType = group === 'annual' ? 'annual_series' : group === 'monthly' ? 'monthly' : s.cycles.index;
   const setCycles = (patch: Partial<typeof s.cycles>) => dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, ...patch } } });
 
-  const controls = (exportSeries: (() => void) | null) => (
+  const controls = (exportSeries: SeriesExport | null) => (
     <>
       {scope.isCompare && <CompareGroupSelect />}
       <div className="cyc-controls">
@@ -518,9 +526,12 @@ export function CyclesTab() {
           </details>
         </div>
         {!scope.isCompare && (
-          <button type="button" className="btn-outline sm" disabled={!exportSeries} onClick={() => exportSeries?.()}>
-            Export series (.txt)
-          </button>
+          <span className="btn-group">
+            <button type="button" className="btn-outline sm" disabled={!exportSeries} onClick={() => exportSeries?.txt()}>
+              Export series (.txt)
+            </button>
+            <AnclimExport small disabled={!exportSeries} onExport={(fill) => exportSeries?.anclim(fill)} />
+          </span>
         )}
       </div>
       {it === 'custom' && <CustomIndexBuilder />}

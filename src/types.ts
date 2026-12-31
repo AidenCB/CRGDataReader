@@ -82,6 +82,12 @@ export interface ParseResult {
   warnings: string[];
 }
 
+/** A year that passed the 80% screen with no valid value in these calendar months (1-12, in season order). */
+export interface MonthGap {
+  year: number;
+  months: number[];
+}
+
 export interface CoverageVariable {
   overall_completeness: number;
   observed_days: number;
@@ -89,6 +95,8 @@ export interface CoverageVariable {
   yearly: { year: number; observed: number; expected: number; record_days: number; fraction: number }[];
   yearly_fraction: number[];
   excluded_years: { year: number; reason: string; observed: number; fraction: number }[];
+  /** Daily files only. */
+  missing_months?: MonthGap[];
   valid_year_count: number;
 }
 
@@ -158,6 +166,18 @@ export interface QualityResult {
   homogeneity_by_variable?: Record<string, VariableHomogeneity>;
 }
 
+export interface IndexCutoff {
+  mode: 'percentile' | 'fixed';
+  value: Num;
+  unit: string | null;
+  comparison?: '>' | '<';
+  percentile?: number | null;
+  /** The years a temperature percentile was taken from, when not the analysis years. */
+  baseline?: [number, number] | null;
+  baseline_kind?: 'record' | 'years' | null;
+  [key: string]: unknown;
+}
+
 export interface IndexResult {
   index_type: AnyIndexType;
   label: string;
@@ -167,8 +187,10 @@ export interface IndexResult {
   values: Num[];
   valid_days: number[] | null;
   excluded_years: { year: number; reason: string }[];
+  /** Daily indices only. */
+  missing_months?: MonthGap[];
   valid_year_count: number;
-  cutoff: Record<string, unknown> | null;
+  cutoff: IndexCutoff | null;
   cutoff_value: Num;
   cutoff_unit: string | null;
   year_start: number;
@@ -308,6 +330,7 @@ export interface CompareRow {
   break_year: number | null;
   break_delta: Num;
   excluded_years: number[];
+  missing_months?: MonthGap[];
 }
 
 export interface CompareResult {

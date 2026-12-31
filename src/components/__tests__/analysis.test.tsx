@@ -17,7 +17,7 @@ vi.mock('../PlotlyChart', () => ({
   PlotlyChart: ({ data, ariaLabel }: { data: unknown; ariaLabel: string }) =>
     <div role="img" aria-label={ariaLabel} data-traces={JSON.stringify(data)} />,
 }));
-vi.mock('../../lib/download', () => ({ downloadText: vi.fn() }));
+vi.mock('../../lib/download', async (load) => ({ ...await load<typeof import('../../lib/download')>(), downloadText: vi.fn() }));
 
 function daily(id: string, start: number, end: number): PyStation {
   return {
@@ -64,6 +64,7 @@ function fixture(fn: string, p: Record<string, unknown>) {
   const variable = {
     yearly, observed_days: 1095, record_days: 1460, overall_completeness: 75, valid_year_count: 2,
     excluded_years: [1998, 1999, 2000].map((year) => ({ year, reason: 'no data' })),
+    missing_months: [],
   };
   const h = {
     mode: 'relative', n: 12, shift_detected: p.year_start === 1980, break_year: 2001,
@@ -73,7 +74,10 @@ function fixture(fn: string, p: Record<string, unknown>) {
   };
   if (fn === 'api_quality') return {
     coverage: { min_valid_fraction: 0.8, variables: {
-      TMIN: variable, TMAX: { ...variable, valid_year_count: 4, excluded_years: [{ year: 1998, reason: 'outside record' }] },
+      TMIN: variable, TMAX: {
+        ...variable, valid_year_count: 4, excluded_years: [{ year: 1998, reason: 'outside record' }],
+        missing_months: [{ year: 2001, months: [1, 2] }],
+      },
     } },
     homogeneity_by_variable: {
       TMIN: { homogeneity: h, series: { years, values, unit: '°F', variable: 'TMIN', label: 'Annual mean TMIN', aggregate: 'mean' } },
@@ -87,6 +91,7 @@ function fixture(fn: string, p: Record<string, unknown>) {
       rows: ids.map((station_id, i) => ({
         station_id, index_type: it, label: 'Compared', n: 12, slope_per_decade: 2 - i, unit: 'days',
         linear_p: 0.01, linear_p_adjusted: 0.02, mk_p: 0.03, mk_p_modified: 0.09, significance: '**', significance_adjusted: '†',
+        missing_months: station_id === 'B' ? [{ year: 2001, months: [12, 1, 2] }] : [],
       })),
       series: Object.fromEntries(ids.map((station_id, i) => [station_id, {
         [it]: { years, values: values.map((v) => (v === null ? null : v + i)), trend_line: [9 + i, 8 + i, 7 + i, 6 + i, 5 + i], gaussian_smooth: [9.5 + i, 8.5 + i, 7.5 + i, 6.5 + i, 5.5 + i] },
@@ -102,8 +107,16 @@ function fixture(fn: string, p: Record<string, unknown>) {
     after: { year_start: 2001, year_end: 2002, stats: { n: 2, significance: 'ns', significance_adjusted: 'ns' } },
   };
   if (fn === 'api_cycles') return { series: { years, values }, errors: {} };
+  const t = p.threshold as { mode?: string; value?: number; baseline?: unknown } | null | undefined;
+  const cutoff = t?.mode === 'fixed' ? { mode: 'fixed', value: t.value, unit: '°F', comparison: '>' }
+    : t?.baseline === 'record' ? { mode: 'percentile', percentile: t.value, value: 91, unit: '°F', comparison: '>', baseline: [1893, 2025], baseline_kind: 'record' }
+    : Array.isArray(t?.baseline) ? { mode: 'percentile', percentile: t.value, value: 90, unit: '°F', comparison: '>', baseline: t.baseline, baseline_kind: 'years' }
+    : { mode: 'percentile' };
   return {
-    index: { label: 'Annual mean of Range', years, values, excluded_years: [], notes: [], variable: 'Range', cutoff_value: null, cutoff: { mode: 'percentile' }, year_start: 1980, year_end: 2020 },
+    index: {
+      label: 'Annual mean of Range', years, values, excluded_years: [], notes: [], variable: 'Range', cutoff_value: (cutoff as { value?: number }).value ?? null,
+      cutoff_unit: '°F', cutoff, year_start: 1980, year_end: 2020, missing_months: [{ year: 2001, months: [1, 2] }],
+    },
     trends: {
       years, values, residuals: values, trend_line: values, gaussian_smooth: values,
       stats: {
@@ -140,7 +153,9 @@ describe('data quality', () => {
     const table = await screen.findByRole('table', { name: 'Variable coverage' });
     const rows = within(table).getAllByRole('row');
     expect(rows[1].textContent).toContain('4 of 4None');
-    expect(rows[2].textContent).toContain('75.0%2 of 41999–2000');
+    expect(rows[2].textContent).toContain('75.0%2 of 41999–2000None');
+    expect(rows[1].textContent).toContain('2001 (Jan–Feb)');
+    expect(table.textContent).toContain('Whole months missing');
     expect(table.textContent).not.toContain('1998');
     expect(screen.getByText('inhomogeneous')).toBeTruthy();
     const traces = () => JSON.parse(screen.getByRole('img').dataset.traces!);
@@ -244,18 +259,96 @@ describe('daily analysis views', () => {
     ] as const) {
       select('Temperature extreme', index);
       expect(screen.getByText(expression)).toBeTruthy();
-      await waitFor(() => expect(payloads('api_index_and_trends')).toContainEqual(expect.objectContaining({ index_type: index, threshold })));
+      await waitFor(() => expect(payloads('api_index_and_trends'))
+        .toContainEqual(expect.objectContaining({ index_type: index, threshold: { mode: 'percentile', value: threshold } })));
     }
     const input = screen.getByLabelText('Hot Days percentile');
     fireEvent.change(input, { target: { value: '97' } });
     fireEvent.blur(input);
-    expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ index_type: 'hot', threshold: 97 });
+    expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ index_type: 'hot', threshold: { mode: 'percentile', value: 97 } });
     select('Temperature extreme', 'cold');
     fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
-    expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'cold', threshold: 5 });
+    expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'cold', threshold: { mode: 'percentile', value: 5 } });
     expect(screen.getByRole('option', { name: 'Cold Nights (<5th)' })).toBeTruthy();
     select('Index', 'warm_nights');
-    await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'warm_nights', threshold: 95 }));
+    await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'warm_nights', threshold: { mode: 'percentile', value: 95 } }));
+  });
+
+  it('switches temperature extremes between percentile baselines and fixed cutoffs everywhere', async () => {
+    show({ tab: 'trends' });
+    const last = () => payloads('api_index_and_trends').at(-1);
+    await waitFor(() => expect(last()).toMatchObject({ index_type: 'hot', threshold: { mode: 'percentile', value: 95 } }));
+    expect(last()).not.toHaveProperty('threshold.baseline');
+
+    select('Baseline', 'record');
+    await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: 'record' } }));
+    expect(await screen.findByText(/91\.0°F is the 95th percentile of every daily value in this station's full record \(1893–2025\)/)).toBeTruthy();
+
+    select('Baseline', 'custom');
+    await waitFor(() => expect(last()).toMatchObject({ threshold: { baseline: [1981, 2010] } }));
+    const first = screen.getByLabelText('Baseline first year');
+    fireEvent.change(first, { target: { value: '2011' } });
+    fireEvent.blur(first);
+    expect(screen.getByRole('alert').textContent).toContain('Enter 1700–2010');
+    fireEvent.change(first, { target: { value: '1940' } });
+    fireEvent.blur(first);
+    await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: [1940, 2010] } }));
+    expect(await screen.findByText(/is the 95th percentile of daily values in the 1940–2010 baseline/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fixed °F' }));
+    expect(screen.getByRole('button', { name: 'Fixed °F' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('combobox', { name: 'Baseline' })).toBeNull();
+    await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 90, unit: '°F' } }));
+    const fixed = screen.getByLabelText('Hot Days cutoff in °F');
+    fireEvent.change(fixed, { target: { value: '91' } });
+    fireEvent.blur(fixed);
+    await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 91, unit: '°F' } }));
+    expect(await screen.findByText(/Counts days with TMAX > 91\.0°F, a fixed cutoff/)).toBeTruthy();
+
+    // Each extreme keeps its own fixed cutoff, and Cycles and Compare All send the same definition.
+    select('Temperature extreme', 'cold_days');
+    await waitFor(() => expect(last()).toMatchObject({ index_type: 'cold_days', threshold: { mode: 'fixed', value: 32, unit: '°F' } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
+    expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'cold_days', threshold: { mode: 'fixed', value: 32 } });
+    expect(screen.getByRole('option', { name: 'Cold Days (<32°F)' })).toBeTruthy();
+    fireEvent.click(screen.getByText('Compare All'));
+    await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ year_start: 1990, threshold: { mode: 'fixed', value: 32 } }));
+  });
+
+  it('names Compare All cutoffs and stations with whole months missing', async () => {
+    show({ tab: 'trends', selected: 'all', extremes: { ...INITIAL_STATE.settings.extremes, baseline: 'record' } });
+    await screen.findAllByText('No shift detected');
+    expect(payloads('api_compare_all').at(-1)).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: 'record' } });
+    expect(screen.getByText(/95th percentile of each station's full record/)).toBeTruthy();
+    expect(screen.getByRole('note').textContent).toContain('B 2001 (Dec–Feb)');
+  });
+
+  it('warns about used years with whole months missing and exports ANCLIM text', async () => {
+    show({ tab: 'trends' });
+    const note = await screen.findByText(/Whole months missing/, { selector: 'strong' });
+    expect(note.closest('p')!.textContent).toContain('a year that passed the 80% rule: 2001 (Jan–Feb)');
+    const exportAnclim = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Export ANCLIM (.txt)' }));
+      return vi.mocked(downloadText).mock.calls.at(-1)!;
+    };
+    const [name, text] = exportAnclim();
+    expect(name).toBe('A_hot_1980-2020_anclim.txt');
+    expect(text).toBe('1998 10\n1999 9\n2000 -999.9\n2001 6\n2002 5\n');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Missing years as −999.9' }));
+    expect(exportAnclim()[1]).toBe('1998 10\n1999 9\n2001 6\n2002 5\n');
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    expect(vi.mocked(downloadText).mock.calls.at(-1)![0]).toBe('A_hot_1980-2020.csv');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fixed °F' }));
+    await waitFor(() => expect(exportAnclim()[0]).toBe('A_hot_fixed90F_1980-2020_anclim.txt'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Export ANCLIM (.txt)' }).disabled).toBe(false));
+    const [cyclesName, cyclesText] = exportAnclim();
+    expect(cyclesName).toBe('A_hot_fixed90F_residuals_1980-2020_anclim.txt');
+    expect(cyclesText).toBe('1998 10\n1999 9\n2001 6\n2002 5\n');
+    fireEvent.click(screen.getByRole('button', { name: 'Export series (.txt)' }));
+    expect(vi.mocked(downloadText).mock.calls.at(-1)![1]).toMatch(/^Year Value\n1998 10\n/);
   });
 
   it('plots Compare All as a multi-station line overlay with layer controls and common-period checks', async () => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { tryFastXlsxToCsv } from '../lib/xlsxFast';
+import { defaultSheetChoice, describeSheet, readWorkbook, type SheetSummary } from '../lib/workbook';
 import { generateSampleFiles } from '../state/sampleData';
 import { adoptParsed, commitPreview, discardPreview, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
 import { useStore } from '../state/store';
@@ -28,6 +28,20 @@ interface Pending {
   error: string | null;
 }
 
+/** A workbook with several sheets, waiting for the user to pick the ones to import. */
+interface PendingWorkbook {
+  file: string;
+  sheets: SheetSummary[];
+  chosen: boolean[];
+}
+
+interface SheetChoice {
+  /** Files that need no choice, imported along with the chosen sheets. */
+  sources: SourceText[];
+  workbooks: PendingWorkbook[];
+  errors: string[];
+}
+
 /** What an import changed or left out, for one file or station. */
 interface ImportNote {
   title: string;
@@ -53,34 +67,25 @@ function stem(name: string): string {
   return name.replace(/\.[^.]+$/, '');
 }
 
-async function readSources(files: File[]): Promise<{ sources: SourceText[]; errors: string[] }> {
+/** A sheet's file name: the sheet is named when its workbook has others. */
+function sheetFileName(file: string, sheet: string, many: boolean): string {
+  return many ? `${stem(file)} ${sheet}.csv` : `${stem(file)}.csv`;
+}
+
+/** Text files and single-sheet workbooks are ready; workbooks with several sheets wait for a choice. */
+async function readSources(files: File[]): Promise<SheetChoice> {
   const sources: SourceText[] = [];
+  const workbooks: PendingWorkbook[] = [];
   const errors: string[] = [];
   for (const file of files) {
     try {
       if (/\.(xlsx|xls)$/i.test(file.name)) {
-        const buffer = await file.arrayBuffer();
-        let sheets = /\.xlsx$/i.test(file.name) ? await tryFastXlsxToCsv(buffer) : null;
-        if (!sheets) {
-          const XLSX = await import('xlsx');
-          const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
-          sheets = wb.SheetNames.map((n) => {
-            const ws = wb.Sheets[n];
-            // Write every date cell as ISO so day/month order and 2-digit years cannot be misread.
-            for (const addr of Object.keys(ws)) {
-              if (addr[0] === '!') continue;
-              const cell = ws[addr] as { t?: string; z?: string; w?: string };
-              if (cell.t === 'd') {
-                cell.z = 'yyyy-mm-dd';
-                delete cell.w;
-              }
-            }
-            return { n, csv: XLSX.utils.sheet_to_csv(ws, { blankrows: false }) };
-          }).filter((s) => s.csv.replace(/[,\s]/g, '') !== '');
-        }
+        const sheets = await readWorkbook(file);
         if (!sheets.length) errors.push(`${file.name}: the workbook has no data.`);
-        for (const s of sheets) {
-          sources.push({ name: sheets.length > 1 ? `${stem(file.name)} ${s.n}.csv` : `${stem(file.name)}.csv`, text: s.csv });
+        if (sheets.length === 1) sources.push({ name: sheetFileName(file.name, sheets[0].name, false), text: sheets[0].csv });
+        if (sheets.length > 1) {
+          const described = sheets.map(describeSheet);
+          workbooks.push({ file: file.name, sheets: described, chosen: defaultSheetChoice(described) });
         }
       } else {
         sources.push({ name: file.name, text: await file.text() });
@@ -89,7 +94,17 @@ async function readSources(files: File[]): Promise<{ sources: SourceText[]; erro
       errors.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return { sources, errors };
+  return { sources, workbooks, errors };
+}
+
+/** The files to import once sheets are chosen. */
+function chosenSources(choice: SheetChoice): SourceText[] {
+  return [
+    ...choice.sources,
+    ...choice.workbooks.flatMap((wb) => wb.sheets
+      .filter((_, i) => wb.chosen[i])
+      .map((sh) => ({ name: sheetFileName(wb.file, sh.name, true), text: sh.csv }))),
+  ];
 }
 
 export function ImportScreen() {
@@ -104,6 +119,7 @@ export function ImportScreen() {
   const [delimiter, setDelimiter] = useState('auto');
   const [dateOrder, setDateOrder] = useState('mdy');
   const [pending, setPending] = useState<Pending | null>(null);
+  const [sheetChoice, setSheetChoice] = useState<SheetChoice | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   // Once stations are in, the workspace is next: load the chart library while this screen is idle.
@@ -178,28 +194,53 @@ export function ImportScreen() {
     return { parsed, errs };
   }, []);
 
+  /** Parse and add `sources`, or show the column mapping first for non-NOAA formats. */
+  const importSources = useCallback(
+    async (sources: SourceText[], readErrs: string[]) => {
+      if (format !== 'auto' && sources.length) {
+        setPending({ sources, sourceColumns: [], dateCol: '', valueCol: '', unit: '', preview: null, warnings: [], error: null });
+        setErrors(readErrs);
+        return;
+      }
+      const { parsed, errs } = await parseAll(sources, baseOptions('auto'));
+      setErrors([...readErrs, ...errs, ...(await adopt(parsed))]);
+    },
+    [format, parseAll, baseOptions, adopt],
+  );
+
   const handleFiles = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
       setErrors([]);
       setImportNotes([]);
+      setSheetChoice(null);
       setWorking(files.length === 1 ? `Reading ${files[0].name}…` : `Reading ${files.length} files…`);
       try {
-        const { sources, errors: readErrs } = await readSources(files);
-        if (format !== 'auto' && sources.length) {
-          // Non-NOAA formats: show the column mapping + preview before adding.
-          setPending({ sources, sourceColumns: [], dateCol: '', valueCol: '', unit: '', preview: null, warnings: [], error: null });
-          setErrors(readErrs);
+        const choice = await readSources(files);
+        if (choice.workbooks.length) {
+          setSheetChoice(choice);
+          setErrors(choice.errors);
           return;
         }
-        const { parsed, errs } = await parseAll(sources, baseOptions('auto'));
-        setErrors([...readErrs, ...errs, ...(await adopt(parsed))]);
+        await importSources(choice.sources, choice.errors);
       } finally {
         setWorking(null);
       }
     },
-    [format, parseAll, baseOptions, adopt],
+    [importSources],
   );
+
+  const importChosenSheets = async () => {
+    if (!sheetChoice) return;
+    const choice = sheetChoice;
+    setSheetChoice(null);
+    setWorking('Adding sheets…');
+    try {
+      await importSources(chosenSources(choice), choice.errors);
+    } finally {
+      setWorking(null);
+    }
+  };
 
   const parsePreview = useCallback((source: SourceText, opts: ImportOptions): Promise<ParseResult> => {
     const key = JSON.stringify(opts);
@@ -394,6 +435,16 @@ export function ImportScreen() {
           </span>
         </div>
       ))}
+
+      {sheetChoice && (
+        <SheetPicker
+          choice={sheetChoice}
+          busy={!!working}
+          onChange={setSheetChoice}
+          onCancel={() => setSheetChoice(null)}
+          onImport={() => void importChosenSheets()}
+        />
+      )}
 
       {importNotes.length > 0 && (
         <div className="info-note import-notes" role="status">
@@ -595,5 +646,68 @@ export function ImportScreen() {
         </div>
       </details>
     </div>
+  );
+}
+
+function SheetPicker({ choice, busy, onChange, onCancel, onImport }: {
+  choice: SheetChoice;
+  busy: boolean;
+  onChange: (next: SheetChoice) => void;
+  onCancel: () => void;
+  onImport: () => void;
+}) {
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => title.current?.focus(), []);
+  const count = choice.workbooks.reduce((n, wb) => n + wb.chosen.filter(Boolean).length, 0);
+  const others = choice.sources.length;
+  const toggle = (w: number, i: number, on: boolean) =>
+    onChange({
+      ...choice,
+      workbooks: choice.workbooks.map((wb, j) => (j === w ? { ...wb, chosen: wb.chosen.map((c, k) => (k === i ? on : c)) } : wb)),
+    });
+  const files = choice.workbooks.map((wb) => wb.file).join(', ');
+  return (
+    <section className="station-panel sheet-picker" aria-labelledby="sheet-picker-title"
+      onKeyDown={(e) => e.key === 'Escape' && onCancel()}>
+      <div className="station-panel-head">
+        <h2 className="station-panel-title" id="sheet-picker-title" ref={title} tabIndex={-1}>
+          Choose sheets to import
+        </h2>
+        <span className="sec-note">{files}</span>
+      </div>
+      {choice.workbooks.map((wb, w) => (
+        <fieldset className="pick-list" key={wb.file}>
+          <legend className={choice.workbooks.length > 1 ? 'pick-file' : 'visually-hidden'}>Sheets in {wb.file}</legend>
+          {wb.sheets.map((sh, i) => (
+            <label className="pick-row" key={sh.name}>
+              <input type="checkbox" checked={wb.chosen[i]} onChange={(e) => toggle(w, i, e.target.checked)} />
+              <span className="pick-main">
+                <span className="pick-name">{sh.name}</span>
+                <span className={sh.kind === 'daily' ? 'pick-kind is-data' : 'pick-kind'}>
+                  {sh.label} · {sh.rows.toLocaleString('en-US')} {sh.rows === 1 ? 'row' : 'rows'}
+                </span>
+                {sh.sample.map((line, k) => (
+                  <code className="pick-sample" key={k}>{line.length > 120 ? `${line.slice(0, 120)}…` : line}</code>
+                ))}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      ))}
+      <div className="pick-actions">
+        <span className="sec-note">
+          Each chosen sheet becomes a station. Formula and summary tabs rarely hold daily data.
+          {others > 0 && ` ${others} other ${others === 1 ? 'file is' : 'files are'} added with them.`}
+        </span>
+        <span className="btn-group">
+          <button type="button" className="btn-outline sm" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className="btn-maroon sm" disabled={busy || count + others === 0} onClick={onImport}>
+            {count === 0 && others > 0 ? `Import ${others} ${others === 1 ? 'file' : 'files'}` : `Import ${count} ${count === 1 ? 'sheet' : 'sheets'}`}
+          </button>
+        </span>
+      </div>
+    </section>
   );
 }

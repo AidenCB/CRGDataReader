@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { EXTREME_ORDER, EXTREMES, isExtreme, ordinalSuffix, precipUnit, tidy } from '../lib/format';
+import { EN_DASH, EXTREME_ORDER, EXTREMES, isExtreme, ordinalSuffix, precipUnit, tempUnit, tidy } from '../lib/format';
 import { AGGREGATIONS, displayUnit, hasVariable, indexColumns, isDegreeDays, seriesColumns, thresholdDisplay } from '../state/indices';
-import { comparableGroups, useScope, useStore, type CustomIndexSettings, type Settings } from '../state/store';
+import {
+  comparableGroups, useScope, useStore, type CustomIndexSettings, type ExtremeSettings, type Settings, type TempThreshold,
+} from '../state/store';
 import type { BuiltInIndex, CustomAggregation, ExtremeType, Season, StationGroup } from '../types';
 
-function NumberCommit({ value, onCommit, min, max, label }: {
-  value: number; onCommit: (v: number) => void; min?: number; max?: number; label: string;
+function NumberCommit({ value, onCommit, min, max, label, integer = false }: {
+  value: number; onCommit: (v: number) => void; min?: number; max?: number; label: string; integer?: boolean;
 }) {
   const [draft, setDraft] = useState(String(value));
   const [bad, setBad] = useState(false);
@@ -15,7 +17,8 @@ function NumberCommit({ value, onCommit, min, max, label }: {
   }, [value]);
   const commit = () => {
     const n = Number(draft);
-    if (!draft.trim() || !Number.isFinite(n) || (min !== undefined && n < min) || (max !== undefined && n > max)) {
+    if (!draft.trim() || !Number.isFinite(n) || (integer && !Number.isInteger(n)) ||
+        (min !== undefined && n < min) || (max !== undefined && n > max)) {
       setBad(true);
       return;
     }
@@ -31,7 +34,7 @@ function NumberCommit({ value, onCommit, min, max, label }: {
         value={draft}
         min={min}
         max={max}
-        step="any"
+        step={integer ? 1 : 'any'}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
@@ -56,25 +59,63 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
   const setT = (patch: Partial<Settings['thresholds']>) => dispatch({ type: 'settings', patch: { thresholds: { ...s.thresholds, ...patch } } });
   if (isExtreme(it)) {
     const { label, variable, comparison } = EXTREMES[it];
+    const e = s.extremes;
+    const setE = (patch: Partial<ExtremeSettings>) => dispatch({ type: 'settings', patch: { extremes: { ...e, ...patch } } });
+    const unit = tempUnit(s.units) as TempThreshold['unit'];
+    const years = e.baselineYears;
     return (
-      <span className="thresh-inline">
+      <span className="thresh-inline extreme-threshold">
         <select aria-label="Temperature extreme" value={it}
-          onChange={(e) => dispatch({ type: 'settings', patch: { index: e.target.value as ExtremeType } })}>
+          onChange={(ev) => dispatch({ type: 'settings', patch: { index: ev.target.value as ExtremeType } })}>
           {EXTREME_ORDER.map((t) => <option key={t} value={t} disabled={!hasVariable(columns, t)}>{EXTREMES[t].label}</option>)}
         </select>
-        <span className="thresh-label">Threshold</span>
-        <span>{variable} {comparison}</span>
-        <span className="percentile-input">
-          <NumberCommit
-            key={it}
-            label={`${label} percentile`}
-            value={s.thresholds[it]}
-            min={comparison === '>' ? 50 : 0.1}
-            max={comparison === '>' ? 99.9 : 50}
-            onCommit={(v) => setT({ [it]: v })}
-          />{ordinalSuffix(s.thresholds[it])}
+        <span className="thresh-label" id="extreme-mode-label">Threshold</span>
+        <span className="seg-filter" role="group" aria-labelledby="extreme-mode-label">
+          <button type="button" aria-pressed={e.mode === 'percentile'} onClick={() => setE({ mode: 'percentile' })}>Percentile</button>
+          <button type="button" aria-pressed={e.mode === 'fixed'} onClick={() => setE({ mode: 'fixed' })}>Fixed {unit}</button>
         </span>
-        percentile {cutoff && <span className="muted">({cutoff})</span>}
+        <span>{variable} {comparison}</span>
+        {e.mode === 'fixed' ? (
+          <span className="percentile-input">
+            <NumberCommit
+              key={`${it}-fixed-${s.units}`}
+              label={`${label} cutoff in ${unit}`}
+              value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 2))}
+              onCommit={(v) => setE({ fixed: { ...e.fixed, [it]: { value: v, unit } } })}
+            />{unit}
+          </span>
+        ) : (
+          <>
+            <span className="percentile-input">
+              <NumberCommit
+                key={it}
+                label={`${label} percentile`}
+                value={s.thresholds[it]}
+                min={comparison === '>' ? 50 : 0.1}
+                max={comparison === '>' ? 99.9 : 50}
+                onCommit={(v) => setT({ [it]: v })}
+              />{ordinalSuffix(s.thresholds[it])}
+            </span>
+            percentile {cutoff && <span className="muted">({cutoff})</span>}
+            <span className="thresh-inline baseline-field">
+              <label className="thresh-label" htmlFor="extreme-baseline">Baseline</label>
+              <select id="extreme-baseline" value={e.baseline} onChange={(ev) => setE({ baseline: ev.target.value as ExtremeSettings['baseline'] })}>
+                <option value="active">Analysis years</option>
+                <option value="record">Full record</option>
+                <option value="custom">Custom years</option>
+              </select>
+              {e.baseline === 'custom' && (
+                <span className="year-pair">
+                  <NumberCommit key="baseline-start" integer label="Baseline first year" value={years.start} min={1700} max={years.end}
+                    onCommit={(v) => setE({ baselineYears: { ...years, start: v } })} />
+                  {EN_DASH}
+                  <NumberCommit key="baseline-end" integer label="Baseline last year" value={years.end} min={years.start} max={2100}
+                    onCommit={(v) => setE({ baselineYears: { ...years, end: v } })} />
+                </span>
+              )}
+            </span>
+          </>
+        )}
       </span>
     );
   }
@@ -126,6 +167,27 @@ export function SeriesControls({ group, column, season = true }: { group: 'month
           </select>
         </label>
       )}
+    </span>
+  );
+}
+
+/** "Export ANCLIM (.txt)" with its missing-year choice, which Trends and Cycles share. */
+export function AnclimExport({ disabled, onExport, small = false }: {
+  disabled: boolean; onExport: (fillMissing: boolean) => void; small?: boolean;
+}) {
+  const { state, dispatch } = useStore();
+  const fill = state.settings.anclimMissing;
+  return (
+    <span className="anclim-export">
+      <button type="button" className={small ? 'btn-outline sm' : 'btn-outline'} disabled={disabled} onClick={() => onExport(fill)}
+        title="Headerless Year Value lines for ANCLIM">
+        Export ANCLIM (.txt)
+      </button>
+      <label className="thresh-inline">
+        <input type="checkbox" checked={fill}
+          onChange={(e) => dispatch({ type: 'settings', patch: { anclimMissing: e.target.checked } })} />
+        Missing years as −999.9
+      </label>
     </span>
   );
 }

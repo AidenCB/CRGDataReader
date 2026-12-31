@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, baseLayout, C, CHART_HEIGHT, yHeader } from '../lib/chartTheme';
-import { fmtPct, fmtSigned, fmtNum, autoDigits, partialYearNotes, pText, yearRanges, fmtInt } from '../lib/format';
+import { fmtPct, fmtSigned, fmtNum, autoDigits, monthGapText, partialYearNotes, pText, yearRanges, fmtInt } from '../lib/format';
 import { HOMOG_VARIABLES, useQuality } from '../state/quality';
 import { seriesColumn } from '../state/indices';
 import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
@@ -33,6 +33,9 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
   const first = record[0].year;
   const last = record[record.length - 1].year;
   const period = coverage.period ?? 'days';
+  const daily = period === 'days';
+  const gapsOf = (name: string) => (coverage.variables[name].missing_months ?? []).filter((g) => g.year >= first && g.year <= last);
+  const anyGaps = daily && variables.some((name) => gapsOf(name).length > 0);
   return (
     <>
       <div className="table-scroll">
@@ -43,6 +46,7 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
               <th scope="col" className="num">Completeness</th>
               <th scope="col" className="num">Valid years</th>
               <th scope="col">Excluded years</th>
+              {daily && <th scope="col">Whole months missing</th>}
             </tr>
           </thead>
           <tbody>
@@ -55,6 +59,11 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
                   <td className="num" title={`${fmtInt(v.observed_days)} of ${fmtInt(v.record_days)} ${period} observed`}>{completeness(v)}</td>
                   <td className="num">{v.valid_year_count} of {record.length}</td>
                   <td className={excluded.length ? undefined : 'muted'}>{yearRanges(excluded)}</td>
+                  {daily && (
+                    <td className={gapsOf(name).length ? 'amber-text' : 'muted'}>
+                      {gapsOf(name).length ? monthGapText(gapsOf(name), 4) : 'None'}
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -66,6 +75,7 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
         {period === 'months'
           ? 'A valid year needs at least 10 of its 12 months.'
           : `A valid year needs observations on at least ${fmtPct(coverage.min_valid_fraction * 100, 0)} of all calendar days.`}
+        {anyGaps && ' Valid years with a whole month missing are still analyzed, but their counts can miss that season’s extremes.'}
       </p>
     </>
   );

@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, MonthlyCalendar, annual_grid, clean_float, find_column, to_list
+from ._util import SEASON_MONTHS, DailyCalendar, MonthlyCalendar, annual_grid, clean_float, find_column, to_list
 from .indices import ANNUAL_VARIABLES
 
 __all__ = ["compute_coverage", "homogeneity_check", "pettitt_test", "snht_test", "snht_critical_value"]
@@ -87,6 +87,10 @@ def compute_coverage(
     ``overall_completeness`` is observed days divided by the days spanned by
     the record inside the selected range, so a record that starts mid-year is
     not penalised for days before it existed.
+
+    ``missing_months`` lists daily years that pass the screen but have no valid
+    value in at least one whole calendar month (``[{year, months}]``). They are
+    still used; the gap only warns that seasonal events may be missed.
     """
     cal = calendar if calendar is not None else DailyCalendar(rows, date_column=date_column)
     rec_y0, rec_y1 = cal.first.year, cal.last.year
@@ -123,6 +127,7 @@ def compute_coverage(
         excluded = []
         observed_total = 0
         span_total = 0
+        missing_months = []
         for y in years:
             expected = cal.expected(y)
             s = slices.get(y)
@@ -138,6 +143,10 @@ def compute_coverage(
                 if reason is None:
                     reason = "no data" if observed == 0 else f"missing data ({observed} of {expected} {cal.noun} valid, {frac:.0%})"
                 excluded.append({"year": y, "reason": reason, "observed": observed, "fraction": round(frac, 6)})
+            elif isinstance(cal, DailyCalendar):
+                gap = cal.empty_months(arr, s, SEASON_MONTHS["Annual"])
+                if gap:
+                    missing_months.append({"year": y, "months": gap})
         # Report "tmax" as TMAX: that is the variable the indices read from it.
         canonical = var.upper()
         if canonical in ANNUAL_VARIABLES and find_column(rows, canonical) == var:
@@ -149,6 +158,7 @@ def compute_coverage(
             "yearly": yearly,
             "yearly_fraction": fractions,
             "excluded_years": excluded,
+            "missing_months": missing_months,
             "valid_year_count": len(years) - len(excluded),
         }
 

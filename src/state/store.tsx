@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, type Dispatch, type ReactNode } from 'react';
-import { INDEX_ORDER, isExtreme } from '../lib/format';
+import { EXTREME_ORDER, INDEX_ORDER, isExtreme } from '../lib/format';
 import { recalculate } from './formulas';
 import type { CustomAggregation, CycleSeries, DateRange, ExtremeType, HomogVariable, IndexType, Repair, Season, SourceUnits, StationGroup, StationKind, UnitSystem } from '../types';
 import { HISTORY_LIMIT, type SheetDoc, type SheetSnapshot } from './sheet';
@@ -38,6 +38,20 @@ export interface PrecipThreshold {
   unit: 'in' | 'mm';
 }
 
+export interface TempThreshold {
+  value: number;
+  unit: '°F' | '°C';
+}
+
+/** How Temperature Extremes draw their cutoff. */
+export interface ExtremeSettings {
+  mode: 'percentile' | 'fixed';
+  /** Where a percentile comes from: the years analyzed, each station's whole record, or fixed years. */
+  baseline: 'active' | 'record' | 'custom';
+  baselineYears: { start: number; end: number };
+  fixed: Record<ExtremeType, TempThreshold>;
+}
+
 export interface CustomIndexSettings {
   column: string;
   aggregation: CustomAggregation;
@@ -59,11 +73,14 @@ export interface Settings {
   index: IndexType;
   lastExtreme: ExtremeType;
   thresholds: Record<ExtremeType, number> & { heavy: PrecipThreshold; storm5: PrecipThreshold };
+  extremes: ExtremeSettings;
   customIndex: CustomIndexSettings;
   layers: { annual: boolean; trend: boolean; gauss: boolean; resid: boolean };
   compareLayers: { annual: boolean; trend: boolean; gauss: boolean };
   /** Judge trends by their autocorrelation-adjusted p-values. */
   adjustAutocorr: boolean;
+  /** ANCLIM exports write a missing year as -999.9 instead of leaving it out. */
+  anclimMissing: boolean;
   homogVar: HomogVariable;
   /** Column analyzed in monthly and annual files. Empty: each file's own default. */
   seriesColumn: { monthly: string; annual: string };
@@ -85,6 +102,15 @@ export const DEFAULT_SETTINGS: Settings = {
   index: 'hot',
   lastExtreme: 'hot',
   thresholds: { hot: 95, warm_nights: 95, cold_days: 5, cold: 5, heavy: { value: 1, unit: 'in' }, storm5: { value: 3, unit: 'in' } },
+  extremes: {
+    mode: 'percentile',
+    baseline: 'active',
+    baselineYears: { start: 1981, end: 2010 },
+    fixed: {
+      hot: { value: 90, unit: '°F' }, warm_nights: { value: 70, unit: '°F' },
+      cold_days: { value: 32, unit: '°F' }, cold: { value: 32, unit: '°F' },
+    },
+  },
   customIndex: {
     column: '', aggregation: 'mean', season: 'Annual', mode: 'fixed', percentile: 95,
     fixed: { value: 0, unit: null }, base: { value: 65, unit: '°F' },
@@ -92,6 +118,7 @@ export const DEFAULT_SETTINGS: Settings = {
   layers: { annual: true, trend: true, gauss: true, resid: false },
   compareLayers: { annual: false, trend: true, gauss: true },
   adjustAutocorr: true,
+  anclimMissing: true,
   homogVar: 'TMIN',
   seriesColumn: { monthly: '', annual: '' },
   monthlySeason: 'Annual',
@@ -108,6 +135,8 @@ export function restoreSettings(saved: StoredOptions<Settings> | null): Settings
   const custom = saved?.customIndex;
   const index = saved?.index && INDEX_ORDER.includes(saved.index) ? saved.index : d.index;
   const cycleIndex = saved?.cycles?.index;
+  const extremes = saved?.extremes;
+  const fixed = Object.fromEntries(EXTREME_ORDER.map((it) => [it, { ...d.extremes.fixed[it], ...extremes?.fixed?.[it] }]));
   return {
     ...d, ...saved, index,
     tab: saved?.tab ?? d.tab,
@@ -118,6 +147,12 @@ export function restoreSettings(saved: StoredOptions<Settings> | null): Settings
       heavy: { ...d.thresholds.heavy, ...thresholds?.heavy },
       storm5: { ...d.thresholds.storm5, ...thresholds?.storm5 },
     },
+    extremes: {
+      ...d.extremes, ...extremes,
+      baselineYears: { ...d.extremes.baselineYears, ...extremes?.baselineYears },
+      fixed: fixed as ExtremeSettings['fixed'],
+    },
+    anclimMissing: saved?.anclimMissing ?? d.anclimMissing,
     layers: { ...d.layers, ...saved?.layers },
     compareLayers: { ...d.compareLayers, ...saved?.compareLayers },
     seriesColumn: { ...d.seriesColumn, ...saved?.seriesColumn },

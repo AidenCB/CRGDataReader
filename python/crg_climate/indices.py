@@ -18,7 +18,9 @@ Supported ``index_type`` values:
 Every daily index applies the same completeness rule: a year is only used if
 at least ``min_valid_fraction`` (default 80%) of its days have a valid value
 for the variable involved (>= 292 of 365 days). Excluded years get ``None`` so
-charts show a gap, and ``excluded_years`` explains why.
+charts show a gap, and ``excluded_years`` explains why. A year that passes but
+has no data in a whole calendar month is kept and listed in ``missing_months``,
+since its counts can miss that season's events.
 
 Monthly files use :func:`compute_monthly_index` instead, which combines the
 months of a year or season under the same 80% rule (10 of 12, or 3 of 3).
@@ -35,7 +37,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Union
 
 import numpy as np
 
-from ._util import DailyCalendar, MonthlyCalendar, clean_float, days_in_year, find_column, ordinal, to_list
+from ._util import SEASON_MONTHS, DailyCalendar, MonthlyCalendar, clean_float, days_in_year, find_column, ordinal, to_list
 from .noaa import monthly_aggregation
 
 __all__ = ["compute_annual_index", "compute_annual_variable", "compute_monthly_index", "ANNUAL_VARIABLES", "INDEX_TYPES",
@@ -171,6 +173,11 @@ def _resolve_temperature_threshold(index_type: str, threshold: Any, display_unit
     if baseline is not None:
         if mode != "percentile":
             raise ValueError("A baseline period only applies to percentile thresholds.")
+        if baseline == "record":
+            out["baseline"] = "record"
+            return out
+        if isinstance(baseline, str):
+            raise ValueError("A baseline is 'record' or [first_year, last_year].")
         b0, b1 = (int(y) for y in baseline)
         if b1 < b0:
             raise ValueError("The baseline must end in or after the year it starts.")
@@ -552,7 +559,8 @@ def compute_annual_index(
           (percentile), ``{"mode": "percentile", "value": 90}`` or
           ``{"mode": "fixed", "value": 90, "unit": "°F"}``. A percentile is
           taken over eligible years unless ``"baseline": [1981, 2010]``
-          names a fixed reference period (which may lie outside that range).
+          names a fixed reference period (which may lie outside that range)
+          or ``"baseline": "record"`` uses every day of the station's record.
         * ``heavy``/``storm5``: ``None`` (1.0 in / 3.0 in), a number in the
           display unit, or ``{"value": 25.5, "unit": "mm"}``.
     source_units:
@@ -576,6 +584,7 @@ def compute_annual_index(
     -------
     dict with ``years``, ``values`` (``None`` for excluded years),
     ``valid_days``, ``excluded_years`` (``[{year, reason, valid_days}]``),
+    ``missing_months`` (``[{year, months}]`` for used years with an empty month),
     ``valid_year_count``, ``cutoff`` details, ``cutoff_value`` / ``cutoff_unit``
     (display units) and ``unit`` of the values.
     """
@@ -647,12 +656,15 @@ def compute_annual_index(
     elif extreme:
         t = _resolve_temperature_threshold(index_type, threshold, disp_t)
         if t["mode"] == "percentile":
+            baseline_kind = None if "baseline" not in t else "record" if t["baseline"] == "record" else "years"
+            if baseline_kind == "record":
+                t["baseline"] = (cal.first.year, cal.last.year)
             p0, p1 = t.get("baseline", (y0, y1))
             pool_slices = (cal.year_slices(max(p0, cal.first.year), min(p1, cal.last.year))
-                           if "baseline" in t else eligible)
+                           if baseline_kind else eligible)
             pool = _percentile_pool(arr, pool_slices, variable, p0, p1)
             cut_src = float(np.percentile(pool, t["value"]))
-            source = "baseline" if "baseline" in t else "eligible years"
+            source = {"record": "full record", "years": "baseline"}.get(baseline_kind, "eligible years")
             notes.append(f"Cutoff is the {ordinal(t['value'])} percentile of {pool.size} daily {variable} values "
                          f"from the {source} ({p0}-{p1}).")
             if "baseline" in t and (p0 < cal.first.year or p1 > cal.last.year):
@@ -667,6 +679,8 @@ def compute_annual_index(
             "comparison": extreme.comparison,
             "baseline": list(t["baseline"]) if "baseline" in t else None,
         }
+        if t["mode"] == "percentile":
+            cutoff["baseline_kind"] = baseline_kind
         for y in years:
             if not year_ok[y]:
                 values.append(None)
@@ -678,6 +692,8 @@ def compute_annual_index(
         noun = "Days" if variable == "TMAX" else "Nights"
         label = (f"{noun} with {variable} {extreme.comparison} "
                  + (f"{ordinal(t['value'])} percentile" if t["mode"] == "percentile" else f"{cut_disp:g}{disp_t}"))
+        if "baseline" in t:
+            label += f" ({t['baseline'][0]}-{t['baseline'][1]} baseline)"
 
     elif index_type == "prcp":
         for y in years:
@@ -722,6 +738,15 @@ def compute_annual_index(
                 "threshold; each run counts once, in the year its peak total ends."
             )
 
+    # Whole calendar months without data still pass the 80% rule (a year can lack all of Jan-Feb),
+    # and they hide seasonal events, so they are reported for each year that was used.
+    months = SEASON_MONTHS.get(season, SEASON_MONTHS["Annual"])
+    missing_months = []
+    for y, v in zip(years, values):
+        gap = cal.empty_months(arr, eligible[y], months) if v is not None else []
+        if gap:
+            missing_months.append({"year": y, "months": gap})
+
     return {
         "index_type": index_type,
         "label": label,
@@ -733,6 +758,7 @@ def compute_annual_index(
         "values": values,
         "valid_days": valid_days,
         "excluded_years": excluded,
+        "missing_months": missing_months,
         "valid_year_count": sum(v is not None for v in values),
         "cutoff": cutoff,
         "cutoff_value": cutoff["value"] if cutoff else None,

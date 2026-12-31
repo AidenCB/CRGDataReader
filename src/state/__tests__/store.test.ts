@@ -190,6 +190,23 @@ describe('saved workspace compatibility', () => {
     expect(restored({ adjustAutocorr: false })).toBe(false);
   });
 
+  it('fills temperature-extreme and ANCLIM settings that older sessions did not save', () => {
+    const restore = (settings: Parameters<typeof reducer>[1] & { type: 'restore' }) => reducer(INITIAL_STATE, settings).settings;
+    const old = restore({ type: 'restore', stations: [], sheets: {}, settings: { thresholds: { hot: 97 } } });
+    expect(old.extremes).toEqual(INITIAL_STATE.settings.extremes);
+    expect(old.extremes).toMatchObject({ mode: 'percentile', baseline: 'active', fixed: { cold_days: { value: 32, unit: '°F' } } });
+    expect(old.anclimMissing).toBe(true);
+    const partial = restore({
+      type: 'restore', stations: [], sheets: {},
+      settings: { anclimMissing: false, extremes: { mode: 'fixed', baselineYears: { start: 1961 }, fixed: { hot: { value: 33, unit: '°C' } } } },
+    });
+    expect(partial.anclimMissing).toBe(false);
+    expect(partial.extremes).toMatchObject({
+      mode: 'fixed', baseline: 'active', baselineYears: { start: 1961, end: 2010 },
+      fixed: { hot: { value: 33, unit: '°C' }, warm_nights: { value: 70, unit: '°F' } },
+    });
+  });
+
   it('restores all defaults when settings are absent and remembers the last extreme', () => {
     let state = reducer(INITIAL_STATE, { type: 'restore', stations: [], sheets: {}, settings: null });
     expect(state.settings).toEqual(INITIAL_STATE.settings);

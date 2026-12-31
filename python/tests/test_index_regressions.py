@@ -178,3 +178,56 @@ def test_synced_derived_column_reaches_trends_cycles_and_compare():
          rows=[{"DATE": row["DATE"]} for row in rows])
     after = call(worker_api.api_compare_all, station_ids=["a-derived", "b-derived"], **options)
     assert len(after["rows"]) == 1 and after["errors"][0]["station_id"] == "b-derived"
+
+
+def test_full_record_baseline_uses_every_day_of_the_station():
+    # A colder early record moves the full-record cutoff below the analysis-years one.
+    rows = list(daily_rows("1990-01-01", "2001-12-31", lambda d: {"TMAX": 30 + d.timetuple().tm_yday % 40 + (10 if d.year >= 2000 else 0)}))
+    pool = [r["TMAX"] for r in rows]
+    active = compute_annual_index(rows, ["TMAX"], "cold_days", 2000, 2001, threshold={"value": 5})
+    record = compute_annual_index(rows, ["TMAX"], "cold_days", 2000, 2001, threshold={"value": 5, "baseline": "record"})
+    assert record["cutoff_value"] == pytest.approx(np.percentile(pool, 5))
+    assert record["cutoff_value"] < active["cutoff_value"]
+    assert record["cutoff"]["baseline"] == [1990, 2001] and record["cutoff"]["baseline_kind"] == "record"
+    assert active["cutoff"]["baseline"] is None and active["cutoff"]["baseline_kind"] is None
+    assert record["label"] == "Days with TMAX < 5th percentile (1990-2001 baseline)"
+    assert any("full record (1990-2001)" in n for n in record["notes"])
+    years = compute_annual_index(rows, ["TMAX"], "cold_days", 2000, 2001, threshold={"value": 5, "baseline": [1990, 2001]})
+    assert years["values"] == record["values"] and years["cutoff"]["baseline_kind"] == "years"
+    fixed = compute_annual_index(rows, ["TMAX"], "cold_days", 2000, 2001, threshold={"mode": "fixed", "value": 45, "unit": "°F"})
+    assert "baseline_kind" not in fixed["cutoff"] and fixed["label"] == "Days with TMAX < 45°F"
+    for bad in ({"value": 5, "baseline": "decade"}, {"mode": "fixed", "value": 45, "baseline": "record"}):
+        with pytest.raises(ValueError):
+            compute_annual_index(rows, ["TMAX"], "cold_days", threshold=bad)
+
+
+def test_used_years_report_whole_months_without_data():
+    # 1935 lacks January-February but keeps 306 days (>= 80%); 1936 misses only a few days;
+    # 1937 lacks most of the year and is excluded, so it is not reported again.
+    def keep(d):
+        return not ((d.year == 1935 and d.month <= 2) or (d.year == 1936 and d.month == 7 and d.day <= 20)
+                    or (d.year == 1937 and d.month >= 3))
+    rows = [r if keep(date.fromisoformat(r["DATE"])) else {"DATE": r["DATE"], "TMAX": None, "PRCP": None}
+            for r in daily_rows("1935-01-01", "1937-12-31", lambda d: {"TMAX": 20 if d.month <= 2 else 60, "PRCP": 0.1})]
+    out = compute_annual_index(rows, ["TMAX", "PRCP"], "cold_days", threshold={"mode": "fixed", "value": 32, "unit": "°F"})
+    assert out["valid_days"][0] == 306 and out["values"][0] == 0
+    assert out["missing_months"] == [{"year": 1935, "months": [1, 2]}]
+    assert out["values"][2] is None
+    rain = compute_annual_index(rows, ["TMAX", "PRCP"], "prcp")
+    assert rain["missing_months"] == [{"year": 1935, "months": [1, 2]}]
+    # A season is checked by its own months; a whole December is missing from the 1936 winter.
+    winter_rows = list(daily_rows("1935-12-01", "1936-02-29", lambda d: {"TMAX": None if d.month == 12 else 20}))
+    winter = custom(winter_rows, "TMAX", "days_below", season="DJF", threshold={"mode": "fixed", "value": 32},
+                    min_valid_fraction=0.6, year_start=1936)
+    assert winter["values"] == [60] and winter["missing_months"] == [{"year": 1936, "months": [12]}]
+    coverage = call(worker_api.api_quality, station={"id": "gaps", "kind": "noaa_daily", "rows": rows,
+                                                     "columns": ["DATE", "TMAX", "PRCP"]})["coverage"]
+    assert coverage["variables"]["TMAX"]["missing_months"] == [{"year": 1935, "months": [1, 2]}]
+    compare = call(worker_api.api_compare_all, station_ids=["gaps"], index_type="cold_days")
+    assert compare["rows"][0]["missing_months"] == [{"year": 1935, "months": [1, 2]}]
+
+
+def test_a_record_starting_in_march_reports_the_months_before_it():
+    rows = list(daily_rows("1935-03-01", "1936-12-31", lambda d: {"TMAX": 60}))
+    out = compute_annual_index(rows, ["TMAX"], "hot", threshold={"mode": "fixed", "value": 90})
+    assert out["valid_days"][0] == 306 and out["missing_months"] == [{"year": 1935, "months": [1, 2]}]

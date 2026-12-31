@@ -1,0 +1,90 @@
+import { useReducer } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ImportScreen } from '../ImportScreen';
+import { INITIAL_STATE, reducer, StoreProvider } from '../../state/store';
+import { adoptParsed, parseText } from '../../state/stations';
+import { readWorkbook } from '../../lib/workbook';
+import { climate } from '../../worker/climateClient';
+
+vi.mock('../../lib/workbook', async (load) => ({ ...await load<typeof import('../../lib/workbook')>(), readWorkbook: vi.fn() }));
+vi.mock('../../state/stations', () => ({
+  parseText: vi.fn(async (_text: string, filename: string) => ({ filename, stations: [], warnings: [] })),
+  adoptParsed: vi.fn(async () => ({ stations: [], sheets: {} })),
+  commitPreview: vi.fn(async () => undefined),
+  discardPreview: vi.fn(),
+}));
+
+const daily = 'STATION,NAME,DATE,PRCP,TMAX,TMIN\nUSW00014734,NEWARK,1893-01-01,1.59,52,26\nUSW00014734,NEWARK,1893-01-02,0,43,34\n';
+const NEWARK = [
+  { name: 'Newark Data', csv: daily },
+  { name: '<32', csv: 'YEAR,TMAX,32,,COUNT YEAR,TOTAL DAYS\n1893,52,0,,1893,9\n1893,43,0,,1894,12\n' },
+  { name: '<32 ANCLIM', csv: '1940,25\n1941,14\n' },
+  { name: '>91', csv: 'YEAR,TMAX,91,,COUNT YEAR,TOTAL DAYS\n1893,52,0,,1893,9\n1893,43,0,,1894,12\n' },
+  { name: '>91 ANCLIM', csv: '1893,9\n1894,12\n' },
+];
+
+function Screen() {
+  const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  return <StoreProvider state={state} dispatch={dispatch}><ImportScreen /></StoreProvider>;
+}
+
+function drop(...files: File[]) {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  fireEvent.change(input, { target: { files } });
+}
+
+const parsedNames = () => vi.mocked(parseText).mock.calls.map(([, name]) => name);
+
+beforeEach(() => {
+  vi.spyOn(climate, 'whenReady').mockReturnValue(new Promise(() => undefined));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+});
+
+describe('importing Excel workbooks', () => {
+  it('asks which sheets of a multi-sheet workbook to import, with daily data chosen', async () => {
+    vi.mocked(readWorkbook).mockResolvedValue(NEWARK);
+    render(<Screen />);
+    drop(new File(['x'], 'Newark.xlsx'));
+    const picker = await screen.findByRole('region', { name: 'Choose sheets to import' });
+    await waitFor(() => expect(document.activeElement?.id).toBe('sheet-picker-title'));
+    const boxes = within(picker).getAllByRole<HTMLInputElement>('checkbox');
+    expect(boxes.map((b) => b.checked)).toEqual([true, false, false, false, false]);
+    expect(within(picker).getByText('NOAA daily data · 2 rows')).toBeTruthy();
+    expect(within(picker).getAllByText('Annual series (Year Value) · 2 rows')).toHaveLength(2);
+    expect(within(picker).getByText(/^YEAR,TMAX,32/)).toBeTruthy();
+    expect(parseText).not.toHaveBeenCalled();
+
+    fireEvent.click(within(picker).getByRole('checkbox', { name: /<32 ANCLIM/ }));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Import 2 sheets' }));
+    await waitFor(() => expect(adoptParsed).toHaveBeenCalled());
+    expect(parsedNames()).toEqual(['Newark Newark Data.csv', 'Newark <32 ANCLIM.csv']);
+    expect(screen.queryByRole('region', { name: 'Choose sheets to import' })).toBeNull();
+  });
+
+  it('cancels without importing anything, and needs at least one sheet', async () => {
+    vi.mocked(readWorkbook).mockResolvedValue(NEWARK);
+    render(<Screen />);
+    drop(new File(['x'], 'Newark.xlsx'));
+    const picker = await screen.findByRole('region', { name: 'Choose sheets to import' });
+    fireEvent.click(within(picker).getByRole('checkbox', { name: /Newark Data/ }));
+    expect(within(picker).getByRole<HTMLButtonElement>('button', { name: 'Import 0 sheets' }).disabled).toBe(true);
+    fireEvent.click(within(picker).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('region', { name: 'Choose sheets to import' })).toBeNull();
+    expect(parseText).not.toHaveBeenCalled();
+  });
+
+  it('imports CSV files and single-sheet workbooks without asking', async () => {
+    vi.mocked(readWorkbook).mockResolvedValue([NEWARK[0]]);
+    render(<Screen />);
+    drop(new File(['x'], 'Newark.xlsx'), new File([daily], 'Lodi.csv'));
+    await waitFor(() => expect(adoptParsed).toHaveBeenCalled());
+    expect(parsedNames()).toEqual(['Newark.csv', 'Lodi.csv']);
+    expect(screen.queryByRole('region', { name: 'Choose sheets to import' })).toBeNull();
+  });
+});

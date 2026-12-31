@@ -118,6 +118,15 @@ def _excluded(years: List[dict[str, Any]]) -> List[str]:
     return lines if len(lines) <= MAX_ITEMS else lines[:MAX_ITEMS] + [f"and {len(lines) - MAX_ITEMS} more"]
 
 
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _month_gaps(items: List[dict[str, Any]]) -> List[str]:
+    """Years kept by the 80% rule that lack a whole month: ``"1935: Jan, Feb"``."""
+    lines = [f"{g['year']}: {', '.join(_MONTHS[m - 1] for m in g['months'])}" for g in items]
+    return lines if len(lines) <= MAX_ITEMS else lines[:MAX_ITEMS] + [f"and {len(lines) - MAX_ITEMS} more"]
+
+
 def _last_complete_year(station: dict[str, Any]) -> int:
     """Same rule as the website: a partial final year is left out by default."""
     span = station["dateRange"]
@@ -291,6 +300,7 @@ def _index_options(
 def _index_summary(index: dict[str, Any]) -> dict[str, Any]:
     return {
         **_pick(index, "index_type", "label", "unit", "cutoff", "notes"),
+        "years_missing_whole_months": _month_gaps(index.get("missing_months") or []),
         "period": [index["year_start"], index["year_end"]],
         "years_used": index["valid_year_count"],
         "excluded_years": _excluded(index["excluded_years"]),
@@ -377,7 +387,8 @@ def build_server(folder: DataFolder) -> MCPServer:
                                       else ["TMIN", "TMAX", "PRCP"]),
         })
         coverage = {
-            name: {**_pick(v, "overall_completeness", "valid_year_count"), "excluded_years": _excluded(v["excluded_years"])}
+            name: {**_pick(v, "overall_completeness", "valid_year_count"), "excluded_years": _excluded(v["excluded_years"]),
+                   "years_missing_whole_months": _month_gaps(v.get("missing_months") or [])}
             for name, v in list(((result["coverage"] or {}).get("variables") or {}).items())[:MAX_ITEMS]
         }
         shifts = {name: {"error": v["error"]} if "error" in v else _break_summary(v["homogeneity"])

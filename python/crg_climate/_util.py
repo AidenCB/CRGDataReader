@@ -237,6 +237,25 @@ class DailyCalendar:
                 out[y] = slice(a, b)
         return out
 
+    @property
+    def month(self) -> np.ndarray:
+        """Calendar month (1-12) of each slot."""
+        if getattr(self, "_month", None) is None:
+            epoch = date(1970, 1, 1).toordinal()
+            days = np.arange(self.ordinal0 - epoch, self.ordinal0 - epoch + self.year.size).astype("datetime64[D]")
+            self._month = days.astype("datetime64[M]").astype(int) % 12 + 1
+        return self._month
+
+    def empty_months(self, values: np.ndarray, segment: slice, months: Sequence[int]) -> List[int]:
+        """The ``months`` with no valid value in ``segment``, including months outside the record."""
+        valid = np.isfinite(values[segment])
+        counts = np.bincount(self.month[segment][valid], minlength=13)
+        return [int(m) for m in months if counts[m] == 0]
+
+
+#: The months of each season, in calendar order (DJF starts with the December before).
+SEASON_MONTHS = {"Annual": tuple(range(1, 13)), "DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 11)}
+
 
 class MonthlyCalendar:
     """Monthly values laid out with one slot per month; the monthly :class:`DailyCalendar`.

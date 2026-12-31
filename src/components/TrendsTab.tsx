@@ -2,12 +2,14 @@ import { useMemo, useRef, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
 import { axis, baseLayout, C, CHART_HEIGHT, SERIES_COLORS, yHeader } from '../lib/chartTheme';
 import { toCsv } from '../lib/csv';
-import { downloadText } from '../lib/download';
+import { anclimText, downloadText } from '../lib/download';
 import {
-  autoDigits, EXTREMES, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
-  MINUS, ordinal, safeFileName, SIG_TEXT, yearRanges,
+  autoDigits, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
+  MINUS, monthGapText, safeFileName, SIG_TEXT, yearRanges,
 } from '../lib/format';
-import { customIssue, hasVariable, indexColumns, indexOptions, indexVariable, seriesColumn } from '../state/indices';
+import {
+  customIssue, extremeCompareNote, extremeCutoffNote, extremeFileTag, hasVariable, indexColumns, indexOptions, indexVariable, seriesColumn,
+} from '../state/indices';
 import { revisions, shiftFor, useQuality, type QualityAll } from '../state/quality';
 import { isSheetEdited } from '../state/sheet';
 import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
@@ -15,7 +17,7 @@ import { scopeKey, useAnalysis } from '../state/useAnalysis';
 import type {
   AnyIndexType, CompareResult, CompareRow, IndexTrendsResult, IndexType, Num, Significance, SplitTrendsResult, TrendSegment,
 } from '../types';
-import { CompareGroupSelect, CustomIndexBuilder, SeriesControls, ThresholdControl } from './IndexControls';
+import { AnclimExport, CompareGroupSelect, CustomIndexBuilder, SeriesControls, ThresholdControl } from './IndexControls';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
 
 const SUBJECT: Record<IndexType, string> = {
@@ -152,7 +154,7 @@ function BreakComparison({ r, scope, breakYear, unit }: { r: IndexTrendsResult; 
       </ul>
       <p className="sec-note">
         Values are used as they are in the file; DataReader does not adjust them. Shorter periods make a real trend harder to detect.
-        {cutoff?.mode === 'percentile' &&
+        {cutoff?.mode === 'percentile' && !cutoff.baseline_kind &&
           ` Both sides use the ${year_start}–${year_end} percentile cutoff; analyzing one side only recalculates it for those years.`}
       </p>
     </>
@@ -310,7 +312,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       notes.push(`${why} include ${yearRanges(excluded)}.`);
     }
     if (r.index.cutoff && isExtreme(it)) {
-      notes.push(`${variable} ${EXTREMES[it].comparison} ${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit} is the ${ordinal(s.thresholds[it])} percentile of daily values from valid years in ${r.index.year_start}–${r.index.year_end}.`);
+      notes.push(extremeCutoffNote(variable, r.index.cutoff, r.index.year_start, r.index.year_end));
     }
     if (it === 'monthly') notes.push(...r.index.notes);
     if (it === 'custom') {
@@ -323,9 +325,12 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   }
 
   const cutoffText = r && isExtreme(it) && r.index.cutoff_value !== null ? `${fmtNum(r.index.cutoff_value, 1)}${r.index.cutoff_unit}` : null;
+  const gaps = r?.index.missing_months ?? [];
   const sigma = r?.trends.stats.gaussian?.sigma ?? 1.5;
   const window = r?.trends.stats.gaussian?.window ?? 9;
-  const fileBase = safeFileName(`${st.name}_${it === 'custom' || it === 'monthly' ? label : it === 'annual_series' && unit ? column : it}_${scope.yearStart}-${scope.yearEnd}`);
+  const subjectName = it === 'custom' || it === 'monthly' ? label : it === 'annual_series' && unit ? column
+    : isExtreme(it) ? [it, extremeFileTag(it, s)].filter(Boolean).join('_') : it;
+  const fileBase = safeFileName(`${st.name}_${subjectName}_${scope.yearStart}-${scope.yearEnd}`);
 
   const height = s.layers.resid ? CHART_HEIGHT.trendsWithResiduals : CHART_HEIGHT.trends;
 
@@ -423,6 +428,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         {lead}
         {cite && <p className="stat-cite">{cite}</p>}
         {notes.length > 0 && <p className="stat-cite">{notes.join(' ')}</p>}
+        {gaps.length > 0 && (
+          <p className="stat-cite gap-note" role="note">
+            <strong>Whole months missing</strong> in {gaps.length === 1 ? 'a year' : `${gaps.length} years`} that passed the 80% rule:{' '}
+            {monthGapText(gaps)}. These years are still used, but their values may miss {gaps.length === 1 ? 'that' : 'those'} season's
+            {isExtreme(it) || it === 'heavy' || it === 'storm5' ? ' events' : ' observations'}.
+          </p>
+        )}
       </div>
 
       <details className="plain-details">
@@ -450,7 +462,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             only · <strong>ns</strong> no clear trend.
           </p>
           <p>
-            <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Monthly files need 10 of 12 months, or all 3 in a season. Only valid years or seasons contribute daily observations to a percentile cutoff.
+            <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Monthly files need 10 of 12 months, or all 3 in a season. A
+            valid year can still lack a whole month, such as all of January and February, so those years are flagged below the chart.
+          </p>
+          <p>
+            <strong>Temperature cutoffs:</strong> a <em>percentile</em> from the <em>analysis years</em> uses daily values from their valid years only, so it moves
+            when the range changes. A <em>full record</em> or <em>custom years</em> baseline uses every daily value in those years, like the legacy Excel{' '}
+            <code>PERCENTILE(B:B)</code> sheets. A <em>fixed</em> cutoff such as 32°F never moves. Counts are strict: above means &gt;, below means &lt;.
           </p>
           <p>
             <strong>{window}-yr Gaussian</strong> smoothing uses weights ∝ exp(−k²/2σ²) with σ = window/6 = {fmtNum(sigma, 1)} yr, truncated at ±3σ, with reflected
@@ -467,6 +485,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           <button type="button" className="btn-outline" disabled={!r} onClick={() => void chartRef.current?.downloadPng(fileBase)}>
             Download PNG
           </button>
+          <AnclimExport disabled={!r} onExport={(missing) => r && downloadText(`${fileBase}_anclim.txt`, anclimText(r.index.years, r.index.values, missing))} />
         </div>
         <button
           type="button"
@@ -538,6 +557,8 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
   const activeLayerCount = Number(cl.annual) + Number(cl.trend) + Number(cl.gauss);
   const variable = indexVariable(it, s, column);
   const valueUnit = it === 'annual_series' ? members[0]?.valueUnit ?? null : null;
+  const gapNotes = rows.filter((r) => r.missing_months?.length)
+    .map((r) => `${names.get(r.station_id) ?? r.station_name} ${monthGapText(r.missing_months ?? [], 3)}`);
 
   const chart = useMemo(() => {
     if (!common || !rows.length) return null;
@@ -689,9 +710,15 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
       )}
       <p className="sec-note" style={{ margin: '0 0 4px' }}>
         Common period {common[0]}–{common[1]}
+        {isExtreme(it) ? ` · ${extremeCompareNote(it, s)}` : ''}
         {state.stations.length > members.length ? ` · only ${scope.group} files are included` : ''}
         {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
       </p>
+      {gapNotes.length > 0 && (
+        <p className="stat-cite gap-note" role="note">
+          <strong>Whole months missing</strong> in years that passed the 80% rule: {gapNotes.join('; ')}. Their values may miss that season's events.
+        </p>
+      )}
       <div className="table-scroll">
         <table className="cmp-table">
           <thead>

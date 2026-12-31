@@ -1,4 +1,4 @@
-import type { BuiltInIndex, Coverage, ExtremeType, IndexType, Num, Significance, UnitSystem } from '../types';
+import type { BuiltInIndex, Coverage, ExtremeType, IndexType, MonthGap, Num, Significance, UnitSystem } from '../types';
 
 export const EN_DASH = '–';
 export const MINUS = '−';
@@ -103,6 +103,26 @@ export function yearRanges(years: number[]): string {
     groups.push(start === ordered[i] ? String(start) : `${start}–${ordered[i]}`);
   }
   return groups.join(', ') || 'None';
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** [1, 2, 7] -> "Jan–Feb, Jul"; [12, 1, 2] -> "Dec–Feb". Months come in season order. */
+export function monthRanges(months: number[]): string {
+  const groups: string[] = [];
+  for (let i = 0; i < months.length; i++) {
+    const start = months[i];
+    while (i + 1 < months.length && months[i + 1] === (months[i] % 12) + 1) i++;
+    groups.push(start === months[i] ? MONTHS[start - 1] : `${MONTHS[start - 1]}${EN_DASH}${MONTHS[months[i] - 1]}`);
+  }
+  return groups.join(', ');
+}
+
+/** "1935 (Jan–Feb), 1950 (Jul)", listing at most `limit` years. */
+export function monthGapText(gaps: MonthGap[], limit = 6): string {
+  const shown = gaps.slice(0, limit).map((g) => `${g.year} (${monthRanges(g.months)})`);
+  if (gaps.length > limit) shown.push(`${gaps.length - limit} more`);
+  return shown.join(', ');
 }
 
 export const EXTREMES: Record<ExtremeType, { label: string; variable: 'TMAX' | 'TMIN'; comparison: '>' | '<' }> = {
