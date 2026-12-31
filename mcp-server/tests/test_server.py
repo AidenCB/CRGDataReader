@@ -317,6 +317,9 @@ async def test_spells_report_inference_and_the_calendar(tmp_path):
         assert await ok(client, "analyze_spells", **args) == out  # same seed
     change = out["persistence"]["inference"]["changes"]["frequency_pct"]
     assert len(change["ci95"]) == 2 and 0 < change["p_value"] <= 1
+    adjusted = out["persistence"]["inference"]["changes"]["adjusted_persistence"]
+    assert len(adjusted["ci95"]) == 2 and 0 < adjusted["p_value"] <= 1 and adjusted["reliable"]
+    assert sum("Adjusted for frequency, day-to-day persistence" in line for line in out["summary"]) == 1
     table = out["by_day_in_spell"]["versus_calendar"]["within_long_spells"]["hot"]
     assert len(table["days"]) == len(table["expected_rate_calendar_year"]) == len(table["excess_over_calendar_year_ci95"])
     assert {"expected_rate_calendar", "excess_over_calendar_ci95"} <= set(out["transitions"])

@@ -36,6 +36,8 @@ on the difference that makes it zero, and the interaction on the weaker of the t
 ``s`` is not independent of ``f``. If target days become more common and nothing else
 changes, more of them follow another by chance: ``s = f + (1 - f) * r``, with ``r`` the
 day-to-day autocorrelation. A larger ``s`` alone does not show that spells hold on longer.
+``adjusted_persistence`` is therefore ``r = (s - f) / (1 - f)``: 0 if days are independent,
+1 if a spell never ends. It is undefined if no day, or every day, is a target day.
 
 The seasonal calendar
 ---------------------
@@ -609,8 +611,9 @@ def _persistence_inference(hit, valid, spells, days, period_year, usable, window
         n, target, pairs, stayed, long, used, long_used = np.asarray(sums, dtype=float).T
         with np.errstate(divide="ignore", invalid="ignore"):
             f, s = target / n, stayed / pairs
-            return {"frequency": 100 * f, "persistence": 100 * s, "long_share": 100 * long / n, "long_days": long_used / used,
-                    "chain": s ** k, "expected": 100 * f * s ** k}
+            return {"frequency": 100 * f, "persistence": 100 * s, "adjusted": (s - f) / (1 - f),
+                    "long_share": 100 * long / n, "long_days": long_used / used, "chain": s ** k,
+                    "expected": 100 * f * s ** k}
 
     def parts(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
         only_f = (b["frequency"] - a["frequency"]) * a["chain"]
@@ -648,11 +651,12 @@ def _persistence_inference(hit, valid, spells, days, period_year, usable, window
     changes = {}
     for name, key, needs in (("frequency_pct", "frequency", "target_days"),
                              ("persistence_pct", "persistence", "consecutive_target_days"),
+                             ("adjusted_persistence", "adjusted", "consecutive_target_days"),
                              ("long_spell_day_pct", "long_share", "long_spell_days"),
                              ("long_spell_days_per_year", "long_days", "long_spell_days")):
         a, b = float(r0[key]), float(r1[key])
         changes[name] = {"early": clean_float(a, 4), "late": clean_float(b, 4),
-                         **entry(key, b - a, np.nanmax([a, b, 0]), needs)}
+                         **entry(key, b - a, 1 if key == "adjusted" else np.nanmax([a, b, 0]), needs)}
     size = np.nanmax([r0["expected"], r1["expected"], 0])
     changes["expected_long_spell_day_pct"] = {
         key: entry(key, float(value), size, "consecutive_target_days") for key, value in split.items()}
@@ -693,6 +697,13 @@ def _summary(name: str, season: str, min_length: int, windows: Optional[Dict[str
             if e["change"] is not None:
                 lines.append(f"{text}: {e['early']:.1f}{unit} in {a0}-{a1}, {e['late']:.1f}{unit} in {b0}-{b1}, a change of "
                              f"{e['change']:+.1f} ({certainty(e)}).")
+            adjusted = changes["adjusted_persistence"]
+            if key == "persistence_pct" and adjusted["change"] is not None and adjusted["p_value"] is not None:
+                verdict = ("cannot be compared reliably" if not adjusted["reliable"] else
+                           "shows no clear change" if adjusted["p_value"] > 0.05 else
+                           "rose" if adjusted["change"] > 0 else "fell")
+                lines[-1] += (f" Adjusted for frequency, day-to-day persistence {verdict} ({adjusted['early']:.3f} to "
+                              f"{adjusted['late']:.3f}, p = {adjusted['p_value']:.2g}).")
         split = changes["expected_long_spell_day_pct"]
         if split["total"]["change"] is not None:
             lines.append(
@@ -918,8 +929,8 @@ def compute_spells(
                                        permutation_n, seed)
     if inference:
         notes.append("Persistence rises by itself when target days become more common, so the persistence_only part is not "
-                     "evidence that spells hold on longer for their frequency. For that, compare (persistence - frequency) / "
-                     "(100% - frequency) between the periods.")
+                     "evidence that spells hold on longer for their frequency. For that, use adjusted_persistence = (persistence "
+                     "- frequency) / (100% - frequency), which is 0 if days are independent.")
         notes.append("In persistence.inference, intervals resample whole years and p-values shuffle the early and late "
                      "labels of whole years. Both treat years as independent. Do not rely on a change that is not reliable.")
     capped = {name: b.capped for name, b in baselines.items() if b.capped}

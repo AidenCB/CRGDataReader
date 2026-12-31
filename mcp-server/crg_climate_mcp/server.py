@@ -32,7 +32,8 @@ baseline, the excluded years, and both p-values. significance uses the raw p-val
 which accounts for autocorrelation between years.
 
 For runs of consecutive hot, dry or air-mass days, use analyze_spells. Report the intervals and p-values in \
-persistence.inference with any early-to-late change, and give extremes by day of a spell next to their expected_rate, \
+persistence.inference with any early-to-late change. Persistence rises by itself with frequency, so do not say that spells hold on longer unless \
+adjusted_persistence rose too. Give extremes by day of a spell next to their expected_rate, \
 since long spells cluster in midsummer and in recent years. For yearly counts of air-mass days, which air \
 masses bring the extremes, and why those extremes changed, use analyze_air_mass; report its confidence intervals with \
 any share, and check weather_coverage before calling a frequency part a change in the air mass. Daily air-mass files (.cal3) belong in the air_mass_file of these two tools, not in the others.
@@ -538,8 +539,9 @@ def build_server(folder: DataFolder) -> MCPServer:
         Returns trends in long spells, day-to-day persistence, and how often extremes occur by day in the spell and
         on the breakout day after it. With an air-mass file, also by yesterday's and today's air mass. A missing day
         always ends a spell. With 60 years or more, the early-to-late changes in frequency, persistence and long spells
-        have 95% intervals and permutation p-values. Outcomes by spell day and transition are compared with the rate
-        expected from the calendar date, and from the date and the year's own level. Start with summary.
+        have 95% intervals and permutation p-values; adjusted_persistence is persistence beyond what frequency alone
+        gives. Outcomes by spell day and transition are compared with the rate expected from the calendar date, and
+        from the date and the year's own level. Start with summary.
         """
         st = engine.station(file, station)
         if (baseline_start is None) != (baseline_end is None):

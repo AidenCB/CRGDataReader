@@ -391,12 +391,13 @@ def summer_arrays(first=1950, last=2013):
     return axis, np.where(np.isin(axis.month, (6, 7, 8)), axis.year, 0), n
 
 
-def chain(rng, summer, stay, enter=0.2):
+def chain(rng, summer, stay, enter=None):
     """Target days that begin with chance ``enter`` and continue with chance ``stay`` (one per day)."""
+    enter = np.full(summer.size, 0.2) if enter is None else enter
     out, state = np.zeros(summer.size, bool), False
     draws = rng.random(summer.size)
     for i in np.flatnonzero(summer):
-        state = out[i] = draws[i] < (stay[i] if state else enter)
+        state = out[i] = draws[i] < (stay[i] if state else enter[i])
     return out
 
 
@@ -412,6 +413,61 @@ def test_persistence_p_values_are_calibrated():
         for name in ("frequency_pct", "persistence_pct", "long_spell_days_per_year"):
             alarms[name] = alarms.get(name, 0) + (found[name]["p_value"] <= 0.05)
     assert all(count / trials < 0.112 for count in alarms.values()), alarms  # four standard errors above 5%
+
+
+def sticky(frequency, r):
+    """(enter, stay) chances of a chain with this share of target days and day-to-day autocorrelation."""
+    return frequency * (1 - r), frequency + (1 - frequency) * r
+
+
+@pytest.mark.parametrize("early,late,verdict", [
+    ((0.2, 0.0), (0.45, 0.0), "shows no clear change"),  # independent days
+    ((0.25, 0.35), (0.45, 0.35), "shows no clear change"),
+    ((0.3, 0.2), (0.3, 0.5), "rose"),
+    ((0.3, 0.5), (0.3, 0.2), "fell"),
+])
+def test_adjusted_persistence_separates_stickiness_from_frequency(early, late, verdict):
+    _, (rows, cal3) = random_summers(3, lambda y: sticky(*(early if y < 1982 else late)))
+    out = spells(rows, cal3, season="JJA", bootstrap_n=400, permutation_n=400)
+    changes, p = out["persistence"]["inference"]["changes"], out["persistence"]
+    found = changes["adjusted_persistence"]
+    for name, (_, r) in (("early", early), ("late", late)):
+        f, s = (p[name][key] / 100 for key in ("frequency_pct", "persistence_pct"))
+        assert found[name] == pytest.approx((s - f) / (1 - f), abs=1e-4)
+        assert found[name] == pytest.approx(r, abs=0.06)
+    assert found["change"] == pytest.approx(found["late"] - found["early"], abs=1e-4)
+    assert found["ci95"][0] < late[1] - early[1] < found["ci95"][1] and found["reliable"]
+    assert (found["p_value"] <= 0.05) == (verdict != "shows no clear change")
+    if early[1] == late[1]:  # the raw chance rises all the same
+        assert changes["persistence_pct"]["change"] > 10 and changes["persistence_pct"]["p_value"] < 0.01
+    line, = (line for line in out["summary"] if "continues the next day" in line)
+    assert f"Adjusted for frequency, day-to-day persistence {verdict} (" in line
+
+
+def test_adjusted_persistence_p_values_are_calibrated_when_frequency_changes():
+    axis, year, _ = summer_arrays()
+    valid, usable = np.ones(year.size, bool), list(range(1950, 2014))
+    (enter0, stay0), (enter1, stay1) = sticky(0.25, 0.35), sticky(0.4, 0.35)
+    late = year >= 1982
+    rng, trials, alarms = np.random.default_rng(6), 200, 0
+    for seed in range(trials):
+        hit = chain(rng, year > 0, np.where(late, stay1, stay0), np.where(late, enter1, enter0))
+        found = _persistence_inference(hit, valid, spell_days(hit, valid), year > 0, year, usable, _windows(usable), 4,
+                                       100, 200, seed)["changes"]
+        alarms += found["adjusted_persistence"]["p_value"] <= 0.05
+    assert 0 < alarms / trials < 0.112  # four standard errors above 5%
+
+
+@pytest.mark.parametrize("always", [False, True])
+def test_adjusted_persistence_is_undefined_without_both_kinds_of_day(always):
+    """No target day, or nothing else, in the early period."""
+    _, (rows, cal3) = random_summers(2, lambda y: (float(always),) * 2 if y < 1983 else (0.2, 0.6))
+    out = spells(rows, cal3, season="JJA", bootstrap_n=200)
+    found = out["persistence"]["inference"]["changes"]["adjusted_persistence"]
+    assert found["early"] is found["change"] is found["ci95"] is found["p_value"] is None
+    assert not found["reliable"] and found["late"] == pytest.approx(0.4, abs=0.1)
+    assert not any("Adjusted for frequency" in line for line in out["summary"])
+    json.dumps(out, allow_nan=False)
 
 
 def test_too_few_years_with_spells_are_not_relied_on():
