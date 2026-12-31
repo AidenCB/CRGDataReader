@@ -1,3 +1,4 @@
+import type { ChartStyle } from '../state/chartStyle';
 import type { PlotLayout } from 'plotly.js-cartesian-dist-min';
 
 /** Chart colours, matched to the stylesheet's tokens. */
@@ -28,7 +29,7 @@ export const FONT = '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe 
 /** Tick labels are numbers: tabular mono keeps years and values aligned. */
 export const MONO = '"IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
-export function axis(over: Record<string, unknown> = {}): Record<string, unknown> {
+export function axis(over: Record<string, unknown> = {}, scale = 1): Record<string, unknown> {
   return {
     gridcolor: C.grid,
     linecolor: C.spine,
@@ -37,7 +38,7 @@ export function axis(over: Record<string, unknown> = {}): Record<string, unknown
     ticks: 'outside',
     ticklen: 4,
     tickcolor: C.spine,
-    tickfont: { size: 13, color: C.tick, family: MONO },
+    tickfont: { size: 13 * scale, color: C.tick, family: MONO },
     zeroline: false,
     automargin: true,
     fixedrange: true,
@@ -45,8 +46,8 @@ export function axis(over: Record<string, unknown> = {}): Record<string, unknown
   };
 }
 
-export function axisTitle(text: string): Record<string, unknown> {
-  return { text, font: { size: 13, weight: 600, color: C.ink, family: FONT }, standoff: 10 };
+export function axisTitle(text: string, scale = 1): Record<string, unknown> {
+  return { text, font: { size: 13 * scale, weight: 600, color: C.ink, family: FONT }, standoff: 10 };
 }
 
 /** Responsive chart heights, shared by each chart and its loading placeholder so nothing jumps. */
@@ -86,8 +87,8 @@ function wrapWords(text: string, maxChars: number): string[] {
  * It is part of the figure, so exported images include it. Plotly does not make
  * room for annotations: use `topMargin` as the layout's top margin.
  */
-export function yHeader(text: string, maxChars = 40): { annotation: Record<string, unknown>; topMargin: number } {
-  const lines = wrapWords(text, maxChars);
+export function yHeader(text: string, maxChars = 40, scale = 1): { annotation: Record<string, unknown>; topMargin: number } {
+  const lines = wrapWords(text, Math.floor(maxChars / scale));
   return {
     annotation: {
       text: lines.map(escapeHtml).join('<br>'),
@@ -100,22 +101,34 @@ export function yHeader(text: string, maxChars = 40): { annotation: Record<strin
       y: 1,
       yanchor: 'bottom',
       yshift: 8,
-      font: { size: 13, weight: 600, color: C.ink, family: FONT },
+      font: { size: 13 * scale, weight: 600, color: C.ink, family: FONT },
     },
-    topMargin: 34 + (lines.length - 1) * 16,
+    topMargin: Math.ceil((34 + (lines.length - 1) * 16) * scale),
   };
 }
 
-export function baseLayout(over: PlotLayout = {}): PlotLayout {
+export function baseLayout(over: PlotLayout = {}, scale = 1): PlotLayout {
   return {
-    font: { family: FONT, size: 12, color: C.ink },
+    font: { family: FONT, size: 12 * scale, color: C.ink },
     paper_bgcolor: '#FFFFFF',
     plot_bgcolor: '#FFFFFF',
     margin: { l: 64, r: 16, t: 10, b: 46 },
     showlegend: false,
     hovermode: 'x unified',
-    hoverlabel: { bgcolor: '#FFFFFF', bordercolor: C.border, font: { family: FONT, size: 13, color: C.ink } },
+    hoverlabel: { bgcolor: '#FFFFFF', bordercolor: C.border, font: { family: FONT, size: 13 * scale, color: C.ink } },
     dragmode: false,
     ...over,
+  };
+}
+
+/** Bind all text and axes to the same figure settings before Plotly draws or exports. */
+export function chartTheme({ textScale, gridlines }: ChartStyle) {
+  const scale = { standard: 1, large: 1.25, poster: 1.5 }[textScale];
+  return {
+    scale,
+    axis: (over: PlotLayout = {}) => axis({ showgrid: gridlines, ...over }, scale),
+    axisTitle: (text: string) => axisTitle(text, scale),
+    yHeader: (text: string) => yHeader(text, 40, scale),
+    baseLayout: (over: PlotLayout) => baseLayout(over, scale),
   };
 }

@@ -2,6 +2,7 @@ import { useReducer } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QualityTab } from '../QualityTab';
+import { ScopeSidebar } from '../ScopeSidebar';
 import { TrendsTab } from '../TrendsTab';
 import { CyclesTab } from '../CyclesTab';
 import { ImportScreen } from '../ImportScreen';
@@ -43,6 +44,7 @@ function Workspace({ initial }: { initial: AppState }) {
   return (
     <StoreProvider state={state} dispatch={dispatch}>
       <QualityContext.Provider value={quality}>
+        <ScopeSidebar shifted={quality.shifted} collapsed={false} onToggle={() => undefined} />
         {tab === 'quality' ? <QualityTab /> : tab === 'trends' ? <TrendsTab /> : <CyclesTab />}
       </QualityContext.Provider>
     </StoreProvider>

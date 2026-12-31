@@ -27,7 +27,19 @@ test('desktop: chart above the fold, resizable station panel, charts and grid fo
   info.annotations.push({ type: 'chart top at 1280×800', description: `${Math.round(chartTop)}px` });
   expect((await page.getByLabel('Trend statistics').boundingBox())!.y).toBeGreaterThan(chartTop);
   expect(await sidebarWidth(page)).toBe(232);
+  // Default Annual trace renders at 50% opacity so the linear trend and 9-yr Gaussian stand out.
+  expect(await plot.locator('g.trace.scatter').first().evaluate((el) => Number(getComputedStyle(el).opacity))).toBeCloseTo(0.5, 2);
   await page.screenshot({ path: info.outputPath('trends-1280.png') });
+
+  // Inline Chart style tray opens and closes cleanly without horizontal overflow at 1280×800.
+  const styleBtn = page.locator('#panel-trends').getByRole('button', { name: /^Chart style/ });
+  await expect(styleBtn).toHaveAttribute('aria-expanded', 'false');
+  await styleBtn.click();
+  await expect(styleBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#panel-trends .style-tray')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
+  await page.keyboard.press('Escape');
+  await expect(styleBtn).toHaveAttribute('aria-expanded', 'false');
 
   // Fonts are the self-hosted Plex faces, and numbers use Mono.
   const loaded = await page.evaluate(async () => {
@@ -217,6 +229,13 @@ test('tabs: the chosen tab stays in view when the window narrows to a phone', as
   await openSamples(page);
   await page.getByRole('tab', { name: 'Cycles' }).click();
   await expect(page.getByRole('tab', { name: 'Cycles' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#panel-cycles .js-plotly-plot .main-svg').first()).toBeVisible();
+  const mesaHead = page.locator('#panel-cycles .sec-head').first();
+  const headBefore = (await mesaHead.boundingBox())!.height;
+  await mesaHead.locator('summary').click();
+  await expect(mesaHead.getByLabel('AR order')).toBeVisible();
+  expect((await mesaHead.boundingBox())!.height).toBeLessThanOrEqual(headBefore + 12);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
   // Everything fits on a desktop, so neither edge fades.
   expect(await tabInStrip(page, 'Cycles')).toEqual({ inside: true, clipped: 'none' });
 
@@ -253,6 +272,13 @@ test('mobile: one scope line, scrolling tabs and no sideways overflow', async ({
   }
 
   await page.getByRole('tab', { name: 'Climate Trends' }).click();
+  const mobileStyleBtn = page.locator('#panel-trends').getByRole('button', { name: /^Chart style/ });
+  await mobileStyleBtn.click();
+  await expect(mobileStyleBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await mobileStyleBtn.click();
+  await expect(mobileStyleBtn).toHaveAttribute('aria-expanded', 'false');
+
   await strip.locator('summary').click();
   await expect(strip).toHaveAttribute('open', '');
   await expect(page.getByRole('spinbutton', { name: 'Start year' })).toBeVisible();

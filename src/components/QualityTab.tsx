@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PlotData } from 'plotly.js-cartesian-dist-min';
-import { axis, baseLayout, C, CHART_HEIGHT, yHeader } from '../lib/chartTheme';
-import { fmtPct, fmtSigned, fmtNum, autoDigits, monthGapText, partialYearNotes, pText, yearRanges, fmtInt } from '../lib/format';
+import { chartTheme, CHART_HEIGHT } from '../lib/chartTheme';
+import { safeFileName, fmtPct, fmtSigned, fmtNum, autoDigits, monthGapText, partialYearNotes, pText, yearRanges, fmtInt } from '../lib/format';
 import { HOMOG_VARIABLES, useQuality } from '../state/quality';
 import { seriesColumn } from '../state/indices';
 import { stationGroup, useScope, useStore, type StationMeta } from '../state/store';
@@ -9,7 +9,9 @@ import { isSheetEdited } from '../state/sheet';
 import type { AnnualSeries, Coverage, CoverageVariable, Homogeneity, HomogVariable, QualityResult } from '../types';
 import { SeriesControls } from './IndexControls';
 import { NoteList } from './NoteList';
-import { PlotlyChart } from './PlotlyChart';
+import { markedLine, seriesStyle, stroke, useChartStyle } from '../state/chartStyle';
+import { ChartPlate } from './ChartPlate';
+import { PlotlyChart, type PlotHandle } from './PlotlyChart';
 import { StatLedger, type LedgerEntry } from './StatLedger';
 
 const COVERAGE_ORDER = ['TMAX', 'TMIN', 'PRCP', 'SNOW', 'SNWD', 'TAVG'];
@@ -87,12 +89,17 @@ function headerText(series: AnnualSeries, difference: boolean): string {
   return `${difference ? 'Difference' : series.label}${unit ? ` (${unit})` : ''}`;
 }
 
-function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: AnnualSeries; hom: Homogeneity; yearStart: number; yearEnd: number; stale: boolean }) {
+function HomogeneityChart({ station, series, hom, yearStart, yearEnd, stale }: { station: string; series: AnnualSeries; hom: Homogeneity; yearStart: number; yearEnd: number; stale: boolean }) {
   const [showRaw, setShowRaw] = useState(false);
   const relative = hom.mode === 'relative';
   const difference = relative && !showRaw;
   const label = difference ? `${series.variable} minus aligned reference` : series.label;
-  const { data, layout } = useMemo(() => {
+  const plotRef = useRef<PlotHandle>(null);
+  const style = useChartStyle();
+  const { data, layout, rows } = useMemo(() => {
+    const { axis, baseLayout, yHeader } = chartTheme(style);
+    const annual = seriesStyle(style, 'homogeneity', difference ? 'Tested difference' : 'Raw station');
+    const rows = [annual];
     const xs = series.years;
     // The tests omit missing years. Restore the gaps on the plotted calendar.
     const tested = new Map(hom.years.map((y, i) => [y, hom.values[i]]));
@@ -100,12 +107,10 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
     const traces: PlotData[] = [
       {
         type: 'scatter',
-        mode: 'lines+markers',
+        ...markedLine(annual),
         x: xs,
         y: ys,
         name: label,
-        line: { color: C.maroon, width: 1.9 },
-        marker: { color: C.maroon, size: 6, symbol: 'square' },
         connectgaps: false,
         hovertemplate: `%{x}: %{y:.2f} ${series.unit ?? ''}<extra></extra>`,
       },
@@ -123,27 +128,33 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
       const pre = hom.pre_mean;
       const post = hom.post_mean;
       if (pre != null && post != null) {
+        const level = seriesStyle(style, 'shiftMean', 'Mean before / after');
+        rows.push(level);
         traces.push({
           type: 'scatter',
           mode: 'lines',
           x: [first, b - 0.5, b - 0.5, last],
           y: [pre, pre, post, post],
           name: 'Mean before / after',
-          line: { color: C.amber, width: 2.8, shape: 'linear' },
+          ...stroke(level),
           hovertemplate: `%{y:.2f} ${series.unit ?? ''}<extra>mean</extra>`,
         });
       }
-      shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: b - 0.5, x1: b - 0.5, y0: 0, y1: 1, line: { color: C.amberDot, width: 1.5, dash: 'dot' } });
+      const shift = seriesStyle(style, 'shiftLine', 'Break year');
+      rows.push(shift);
+      shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: b - 0.5, x1: b - 0.5, y0: 0, y1: 1, ...stroke(shift) });
     } else {
       const m = mean(ys);
       if (m !== null) {
+        const level = seriesStyle(style, 'mean', 'Mean');
+        rows.push(level);
         traces.push({
           type: 'scatter',
           mode: 'lines',
           x: [first, last],
           y: [m, m],
           name: 'Mean',
-          line: { color: C.gray, width: 1.6, dash: 'dot' },
+          ...stroke(level),
           hoverinfo: 'skip',
         });
       }
@@ -151,6 +162,7 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
     const header = yHeader(headerText(series, difference));
     return {
       data: traces,
+      rows,
       layout: baseLayout({
         margin: { l: 64, r: 16, t: header.topMargin, b: 34 },
         annotations: [header.annotation],
@@ -159,24 +171,24 @@ function HomogeneityChart({ series, hom, yearStart, yearEnd, stale }: { series: 
         shapes,
       }),
     };
-  }, [series, hom, yearStart, yearEnd, difference, relative, label]);
-  return (
-    <>
-      {relative && (
-        <div className="chart-series">
-          <div className="seg-filter" role="group" aria-label="Homogeneity chart series">
-            <button type="button" aria-pressed={difference} onClick={() => setShowRaw(false)}>Tested difference</button>
-            <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
-          </div>
-          <span className="sec-note">
-            {difference ? 'Station minus the aligned regional reference' : 'Raw station values for context. The tests use the difference.'}
-          </span>
-        </div>
-      )}
-      <div className={`chart-slot${stale ? ' is-stale' : ''}`}>
-        <PlotlyChart data={data} layout={layout} height={CHART_HEIGHT.homogeneity} ariaLabel={`${label} by year`} />
+  }, [series, hom, yearStart, yearEnd, difference, relative, label, style]);
+  const selector = relative ? (
+    <div className="chart-series">
+      <div className="seg-filter" role="group" aria-label="Homogeneity chart series">
+        <button type="button" aria-pressed={difference} onClick={() => setShowRaw(false)}>Tested difference</button>
+        <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
       </div>
-    </>
+      <span className="sec-note">
+        {difference ? 'Station minus the aligned regional reference' : 'Raw station values for context. The tests use the difference.'}
+      </span>
+    </div>
+  ) : <span className="sec-note">Station values by year</span>;
+  return (
+    <ChartPlate left={selector} series={rows} plotRef={plotRef} disabled={stale}
+      filename={safeFileName(`${station}_${series.variable}_${difference ? 'difference' : 'station'}_${yearStart}-${yearEnd}`)}>
+      <PlotlyChart ref={plotRef} className={stale ? 'is-stale' : undefined} data={data} layout={layout}
+        height={CHART_HEIGHT.homogeneity} ariaLabel={`${label} by year`} />
+    </ChartPlate>
   );
 }
 
@@ -278,7 +290,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
         {lead}
         {ledger.length > 0 && <StatLedger entries={ledger} label="Homogeneity test statistics" />}
       </div>
-      {hom && series && hom.n >= 3 && <HomogeneityChart key={`${st.id}:${varKey}`} series={series} hom={hom} yearStart={scope.yearStart} yearEnd={scope.yearEnd} stale={stale} />}
+      {hom && series && hom.n >= 3 && <HomogeneityChart station={st.name} key={`${st.id}:${varKey}`} series={series} hom={hom} yearStart={scope.yearStart} yearEnd={scope.yearEnd} stale={stale} />}
       {hom?.mode === 'single' && (
         <p className="sec-note" style={{ margin: '0 0 8px' }}>
           A genuine long-term trend can also look like a shift in a single-station test.

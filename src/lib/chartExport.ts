@@ -81,6 +81,7 @@ export async function downloadChartPng(
   scale = 2,
 ): Promise<void> {
   try {
+    // Preserve the live trace styles and scaled header margins. Only the raster size doubles.
     const out = await Plotly.toImage(el, { format: 'svg', ...size, imageDataOnly: true });
     const svg = out.startsWith('data:') ? decodeURIComponent(out.slice(out.indexOf(',') + 1)) : out;
     const blob = await rasterize(embedFontCss(svg, await chartFontCss()), size.width, size.height, scale);

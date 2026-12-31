@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { qualityRange } from '../state/quality';
-import { stationMetaText, useScope, useStore } from '../state/store';
+import type { StationGroup } from '../types';
+import { comparableGroups, stationMetaText, useScope, useStore } from '../state/store';
 import { EngineNotice } from './EngineNotice';
 
 export const SIDEBAR_ID = 'scope-sidebar';
@@ -41,6 +42,24 @@ export function YearInput({ value, label, onCommit }: { value: number; label: st
         }
       }}
     />
+  );
+}
+
+const GROUP_LABEL: Record<StationGroup, string> = { daily: 'Daily files', monthly: 'Monthly files', annual: 'Annual files' };
+
+/** Compare All works within one kind of file; this picks which, when there is a choice. */
+function CompareGroupSelect() {
+  const { state, dispatch } = useStore();
+  const { group } = useScope();
+  const groups = comparableGroups(state.stations);
+  if (groups.length < 2) return null;
+  return (
+    <label className="thresh-inline compare-group">
+      <span className="thresh-label">Compare</span>
+      <select value={group} onChange={(e) => dispatch({ type: 'settings', patch: { compareGroup: e.target.value as StationGroup } })}>
+        {groups.map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}
+      </select>
+    </label>
   );
 }
 
@@ -109,6 +128,8 @@ function ScopeControls({ shifted, idPrefix }: { shifted: Record<string, string[]
             </button>
           )}
         </div>
+        {scope.isCompare && <CompareGroupSelect />}
+        {isSheet && <p className="sb-note">Spreadsheet always shows full records in source units.</p>}
       </section>
 
       {scope.bounds && (
