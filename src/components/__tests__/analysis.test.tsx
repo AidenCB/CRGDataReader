@@ -186,6 +186,40 @@ describe('data quality', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tested difference' }));
     expect(traces()[0].y[0]).toBe(-2);
   });
+
+  it('shows pairwise check and neighbor-attributed lead when a step traces to a neighbor station', async () => {
+    vi.spyOn(climate, 'call').mockImplementation((fn, _p, scope = '') => ({
+      scope,
+      id: 99,
+      promise: Promise.resolve(
+        fn === 'api_quality'
+          ? {
+              coverage: { min_valid_fraction: 0.8, variables: {} },
+              homogeneity_by_variable: {
+                TMIN: {
+                  homogeneity: {
+                    mode: 'relative', n: 12, shift_detected: false, attributed_to_reference: true,
+                    break_year: 2001, pettitt_significant: true, snht_significant: true,
+                    pettitt_break_year: 2001, snht_break_year: 2001, pettitt_p: 0.004,
+                    snht_t0: 12.34, snht_critical: 9.1,
+                    pairwise: [{ reference_id: 'B' }, { reference_id: 'C' }],
+                    pairwise_confirmations: 0, pairwise_required: 2,
+                    years: [1998, 1999, 2001, 2002], values: [-2, -1, 1, 2],
+                    reference_ids: ['B', 'C'], unit: '°F',
+                  },
+                  series: { years: [1998, 1999, 2001, 2002], values: [10, 9, 6, 5], unit: '°F', variable: 'TMIN', label: 'Annual mean TMIN', aggregate: 'mean' },
+                },
+              },
+            }
+          : {},
+      ),
+    }));
+    show({ tab: 'quality' });
+    expect(await screen.findByText('No shift detected at A (1980–2020) — the step in the difference chart traces to a neighbor station.')).toBeTruthy();
+    expect(readings('Homogeneity test statistics')).toMatchObject({
+      'Pairwise check': '0 of 2 stations confirm',
+    });
+  });
 });
 
 describe('autocorrelation setting', () => {
@@ -193,7 +227,7 @@ describe('autocorrelation setting', () => {
 
   it('is on by default and switches the summary and citation without recomputing', async () => {
     show({ tab: 'trends' });
-    await screen.findByText(/not once autocorrelation is accounted for/);
+    await screen.findByText(/not after autocorrelation adjustment/);
     expect(toggle().checked).toBe(true);
     expect(readings()).toEqual({
       'Significance': '†linear only',
@@ -206,7 +240,7 @@ describe('autocorrelation setting', () => {
     await screen.findByText(/^Before 2001/);
     const calls = vi.mocked(climate.call).mock.calls.length;
     fireEvent.click(toggle());
-    expect(screen.getByText(/Both tests find this trend statistically significant/)).toBeTruthy();
+    expect(screen.getByText(/Significant on both tests/)).toBeTruthy();
     expect(readings()).toMatchObject({
       'Significance': '**both tests',
       'Linear t-test': 'p = 0.01 (autocorrelation-adjusted p = 0.02)',
@@ -310,7 +344,7 @@ describe('daily analysis views', () => {
 
     select('Baseline', 'record');
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: 'record' } }));
-    expect(await screen.findByText(/91\.0°F is the 95th percentile of every daily value in this station's full record \(1893–2025\)/)).toBeTruthy();
+    expect(await screen.findByText(/Cutoff TMAX > 91\.0°F \(95th percentile, full record 1893–2025\)/)).toBeTruthy();
 
     select('Baseline', 'custom');
     await waitFor(() => expect(last()).toMatchObject({ threshold: { baseline: [1981, 2010] } }));
@@ -321,7 +355,7 @@ describe('daily analysis views', () => {
     fireEvent.change(first, { target: { value: '1940' } });
     fireEvent.blur(first);
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: [1940, 2010] } }));
-    expect(await screen.findByText(/is the 95th percentile of daily values in the 1940–2010 baseline/)).toBeTruthy();
+    expect(await screen.findByText(/Cutoff TMAX > 90\.0°F \(95th percentile, 1940–2010 baseline\)/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Fixed °F' }));
     expect(screen.getByRole('button', { name: 'Fixed °F' }).getAttribute('aria-pressed')).toBe('true');
@@ -331,7 +365,7 @@ describe('daily analysis views', () => {
     fireEvent.change(fixed, { target: { value: '91' } });
     fireEvent.blur(fixed);
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 91, unit: '°F' } }));
-    expect(await screen.findByText(/Counts days with TMAX > 91°F, a fixed cutoff/)).toBeTruthy();
+    expect(await screen.findByText(/Fixed cutoff: TMAX > 91°F\./)).toBeTruthy();
 
     // Each extreme keeps its own fixed cutoff, and Cycles and Compare All send the same definition.
     select('Temperature extreme', 'cold_days');
@@ -363,7 +397,7 @@ describe('daily analysis views', () => {
 
   it('says nothing about baseline coverage when the record covers it', async () => {
     show({ tab: 'trends', extremes: { ...INITIAL_STATE.settings.extremes, baseline: 'custom' } });
-    await screen.findByText(/is the 95th percentile of daily values in the 1981–2010 baseline/);
+    await screen.findByText(/Cutoff TMAX > 90\.0°F \(95th percentile, 1981–2010 baseline\)/);
     expect(screen.queryByText(/Baseline only partly covered/)).toBeNull();
   });
 

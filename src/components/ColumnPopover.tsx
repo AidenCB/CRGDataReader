@@ -120,12 +120,16 @@ export function ColumnPopover({ col, index, count, rows, stationKind, takenNames
           ))}
         </select>
       </div>
-      {expression && <p className="sec-note">Calculated from <strong>{expression}</strong>. Edit the source cells to update it.</p>}
+      {expression && <p className="sec-note">Calculated from <strong>{expression}</strong>. Edit source cells to update.</p>}
       {dependents.length > 0 && (
         <p className="sec-note">Used by {dependents.join(', ')}. Remove those columns before deleting this one or changing its type.</p>
       )}
       {nameTaken && <p className="pop-warn">Another column is already named {trimmed}.</p>}
-      {renamingDependent && !nameTaken && <p className="pop-warn">{deps.join(', ')} look for the name {col.name}; renaming it turns those off.</p>}
+      {renamingDependent && !nameTaken && (
+        <p className="pop-warn">
+          {deps.join(', ')} {deps.length === 1 ? 'requires' : 'require'} {col.name}; renaming disables {deps.length === 1 ? 'it' : 'them'}.
+        </p>
+      )}
       {typeImpact && (typeImpact.invalid > 0 || typeImpact.rounded > 0) && (
         <p className="pop-warn">
           {typeImpact.invalid > 0 && `${fmtInt(typeImpact.invalid)} value${typeImpact.invalid === 1 ? '' : 's'} cannot be read as ${TYPE_LABEL[type]} and will become blank. `}
@@ -134,7 +138,7 @@ export function ColumnPopover({ col, index, count, rows, stationKind, takenNames
       )}
       {confirmDelete && (
         <p className="pop-warn">
-          Used by {deps.join(', ')}. Deleting {col.name} turns {deps.length === 1 ? 'it' : 'them'} off (Undo brings the column back).
+          Used by {deps.join(', ')}. Deleting {col.name} disables {deps.length === 1 ? 'it' : 'them'} (Undo restores it).
         </p>
       )}
       <div className="pop-actions">

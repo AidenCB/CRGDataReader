@@ -314,7 +314,7 @@ describe('Trends and Cycles visual styling integration', () => {
     const legends = () => [...document.querySelectorAll('.inline-legend')].map((el) => el.textContent);
     expect(legends()[0]).toContain('Dashed line = 95% AR(1)');
     expect(legends()[1]).toContain('Dashed contour = 95%');
-    expect(legends()[1]).toContain('Dashed line in Global power = 95% threshold');
+    expect(legends()[1]).toContain('Dashed global line = 95% threshold');
 
     const [mesa, wavelet] = screen.getAllByRole('button', { name: /Chart style/ });
     const pick = (row: string, dash: string) =>
@@ -326,7 +326,7 @@ describe('Trends and Cycles visual styling integration', () => {
     pick('Global 95% level', 'Solid');
     expect(legends()[0]).toContain('Solid line = 95% AR(1)');
     expect(legends()[1]).toContain('Dotted contour = 95%');
-    expect(legends()[1]).toContain('Solid line in Global power = 95% threshold');
+    expect(legends()[1]).toContain('Solid global line = 95% threshold');
     expect(screen.getByText(/Areas inside the dotted contours/)).toBeTruthy();
 
     cleanup();

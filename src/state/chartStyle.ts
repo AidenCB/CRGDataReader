@@ -84,7 +84,7 @@ export function annualSeriesStyle(style: ChartStyle, overlaid = true, label = 'A
   return seriesStyle(style, 'annual', label, overlaid ? {} : { opacity: 1 });
 }
 
-/** 95% wavelet contour: white on the dark scales, ink on YlOrRd, whose high-power colours are pale yellow. */
+/** 95% wavelet contour: white on the dark scales, ink on YlOrRd, whose high-power colors are pale yellow. */
 export function contourStyle(style: ChartStyle): SeriesStyle {
   return seriesStyle(style, 'contour', '95% contour', style.waveletColorscale === 'YlOrRd' ? { color: C.ink } : {});
 }
@@ -96,7 +96,7 @@ export function dashWord(s: SeriesStyle): string {
   return DASH_WORD[s.dash];
 }
 
-// Station colour identifies the station across tabs. Stroke identifies the layer within a comparison.
+// Station color identifies the station across tabs. Stroke identifies the layer within a comparison.
 export function stationStyle(style: ChartStyle, station: { id: string; name: string }, index: number): SeriesStyle {
   const role = `station:${station.id}` as const;
   const color = style.series[role]?.color ?? SERIES_COLORS[index % SERIES_COLORS.length];

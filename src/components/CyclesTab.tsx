@@ -32,20 +32,21 @@ function fmtPeriod(p: number): string {
 function listPeriods(ps: number[]): string {
   const t = ps.map(fmtPeriod);
   if (t.length <= 1) return t.join('');
-  return `${t.slice(0, -1).join(', ')} and ${t[t.length - 1]}`;
+  if (t.length === 2) return `${t[0]} and ${t[1]}`;
+  return `${t.slice(0, -1).join(', ')}, and ${t[t.length - 1]}`;
 }
 
 function mesaLead(m: MesaResult, series: CycleSeries, where: string): string {
   const inRange = m.peaks.filter((p) => p.period >= MIN_P && p.period <= MAX_P);
   const sig = inRange.filter((p) => p.significant).slice(0, 3).map((p) => p.period).sort((a, b) => a - b);
   let prefix = '';
-  if (series === 'gaussian') prefix = 'The 9-yr Gaussian low-pass damps periods shorter than about 9 years (a 5-yr cycle keeps only about 17% of its amplitude), so compare short-period peaks with care. ';
-  if (series === 'values') prefix = 'Raw annual values still contain the long-term trend, which adds power at the longest periods. ';
+  if (series === 'gaussian') prefix = '9-yr Gaussian smoothing damps cycles shorter than ~9 yr. ';
+  if (series === 'values') prefix = 'Raw annual values include the long-term trend, adding power at the longest periods. ';
   if (sig.length) {
-    return `${prefix}The strongest cycles ${where} are near ${listPeriods(sig)}, above the 95% AR(1) red-noise level.`;
+    return `${prefix}Strongest cycles ${where}: near ${listPeriods(sig)} (above 95% AR(1) red-noise).`;
   }
   const top = inRange[0];
-  return `${prefix}No spectral peak ${where} rises above the 95% AR(1) red-noise level${top ? `; the largest peak is near ${fmtPeriod(top.period)}` : ''}.`;
+  return `${prefix}No spectral peak ${where} exceeds 95% AR(1) red-noise${top ? ` (largest near ${fmtPeriod(top.period)})` : ''}.`;
 }
 
 function cwtLead(w: WaveletResult): string {
@@ -55,7 +56,7 @@ function cwtLead(w: WaveletResult): string {
       if (v !== null && v >= 1 && w.periods[j] <= w.coi[i] && w.periods[j] >= MIN_P && w.periods[j] <= MAX_P) cells.push({ j, i });
     }),
   );
-  if (!cells.length) return 'No part of the scalogram inside the cone of influence exceeds the 95% red-noise level.';
+  if (!cells.length) return 'No scalogram region inside the cone of influence exceeds 95% red-noise.';
   const count = new Map<number, number>();
   cells.forEach((c) => count.set(c.j, (count.get(c.j) ?? 0) + 1));
   const peakJ = [...count.entries()].sort((a, b) => b[1] - a[1])[0][0];
@@ -151,7 +152,7 @@ function mesaLayout(spectra: MesaResult[], showLegend: boolean, style: ChartStyl
   });
 }
 
-/** Scalogram, colour bar and Global power panel. `compact` moves the panels apart so a phone fits their titles. */
+/** Scalogram, color bar, and Global power panel. `compact` moves the panels apart so a phone fits their titles. */
 function waveletFigure(
   w: WaveletResult, style: ChartStyle, contour: SeriesStyle, globalPower: SeriesStyle, globalSig: SeriesStyle, compact = false,
 ): PlotFigure {
@@ -412,7 +413,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
               <PlotlyChart ref={mesaRef} data={mesaChart.data} layout={mesaChart.layout} height={CHART_HEIGHT.mesa} ariaLabel={`MESA power spectrum ${where}`} />
             </ChartPlate>
             <div className="inline-legend">
-              {dashWord(mesaChart.series[1])} line = 95% AR(1) red-noise significance · Filled squares = peaks above it · Log period axis (2–32 yr) · AR order {r.mesa.ar_order} ({arMode})
+              {dashWord(mesaChart.series[1])} line = 95% AR(1) level · Filled squares = significant peaks
             </div>
             <p className="stat-lead">{mesaLead(r.mesa, series, where)}</p>
             {interp.length > 0 && <p className="stat-cite">Missing years filled by linear interpolation: {interp.join(', ')}.</p>}
@@ -429,7 +430,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         {r.wavelet && cwtChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
             <ChartPlate
-              left={<span className="sec-note">2–32 yr log period · cone of influence shaded</span>}
+              left={<span className="sec-note">2–32 yr log period</span>}
               series={cwtChart.series}
               wavelet
               plotRef={cwtRef}
@@ -440,8 +441,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
                 exportFigure={cwtChart.exportFigure} />
             </ChartPlate>
             <div className="inline-legend">
-              {style.waveletColorscale} power scale · {dashWord(cwtChart.contour)} contour = 95% red-noise significance · Darkened edges = cone of influence ·{' '}
-              {dashWord(cwtChart.globalSig)} line in Global power = 95% threshold
+              {dashWord(cwtChart.contour)} contour = 95% red-noise · Shaded edges = cone of influence · {dashWord(cwtChart.globalSig)} global line = 95% threshold
             </div>
             <p className="stat-lead">{cwtLead(r.wavelet)}</p>
           </div>
@@ -451,9 +451,9 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         <details className="plain-details">
           <summary>How to read a scalogram</summary>
           <div className="details-body">
-            <p>Time runs left to right and cycle length (period) bottom to top, on the same 2–32 yr log scale as the spectrum above. Bright colours mark years when a cycle of that length was strong.</p>
-            <p>Areas inside the {dashWord(contourStyle(style)).toLowerCase()} contours exceed the 95% red-noise (AR(1)) level. The darkened cone of influence marks edge zones where the series ends distort long-period estimates; treat features there with caution.</p>
-            <p>The Global power panel averages the scalogram over time, which is comparable to the MESA spectrum.</p>
+            <p>Time runs left to right and period bottom to top on the same 2–32 yr log scale as MESA. Bright colors mark years when a cycle of that period was strong.</p>
+            <p>Areas inside the {dashWord(contourStyle(style)).toLowerCase()} contours exceed 95% AR(1) red-noise. Shaded edges mark the cone of influence, where series ends distort long-period estimates.</p>
+            <p>The Global power panel averages the scalogram over time, comparable to the MESA spectrum.</p>
           </div>
         </details>
       </>
@@ -535,7 +535,7 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
           {failed.length === members.length && members.length ? 'No spectra could be computed.' : 'Computing spectra…'}
         </div>
       )}
-      <div className="inline-legend">{dashWord(seriesStyle(style, 'compareSig', '95% AR(1) level'))} lines = each station's 95% AR(1) red-noise significance · Log period axis (2–32 yr)</div>
+      <div className="inline-legend">{dashWord(seriesStyle(style, 'compareSig', '95% AR(1) level'))} lines = each station’s 95% AR(1) level</div>
       {ready.length > 0 && <p className="stat-lead">Peaks above the 95% level — {sig}.</p>}
       {failed.length > 0 && <p className="stat-cite">{failed.map((f) => `${f.st.name}: ${f.msg}`).join(' · ')}</p>}
       <p className="sec-note">Select a single station to see its wavelet scalogram.</p>
@@ -590,10 +590,11 @@ export function CyclesTab() {
             </select>
           </label>
           <details className="plain-details">
-            <summary>Why detrend</summary>
+            <summary>Why detrend?</summary>
             <div className="details-body" style={{ maxWidth: 440 }}>
-              A long-term trend leaks power into the longest periods and can hide real cycles. Removing the linear trend isolates repeating multi-year cycles.
-              The 9-yr Gaussian low-pass keeps the trend and slow variations while damping cycles shorter than about 9 years.
+              A long-term trend leaks power into the longest periods and can mask real cycles; removing the linear trend isolates repeating multi-year
+              cycles. The 9-yr Gaussian low-pass keeps the trend and slow swings while damping cycles shorter than ~9 yr (a 5-yr cycle keeps about
+              17% of its amplitude).
             </div>
           </details>
         </div>

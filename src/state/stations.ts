@@ -1,4 +1,4 @@
-// Station import and engine synchronisation.
+// Station import and engine synchronization.
 
 import type { ParseResult, PyStation, SyncResult } from '../types';
 import { climate } from '../worker/climateClient';

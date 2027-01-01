@@ -376,7 +376,7 @@ export function ImportScreen() {
         <img src="./images/whiteRamapoLogo.png" alt="Ramapo College of New Jersey" width={221} height={73} />
         <div>
           <h1>DataReader Web</h1>
-          <p>Check NOAA station records for gaps and station shifts, then measure trends in climate extremes and the cycles behind them.</p>
+          <p>Check NOAA climate records for gaps and shifts, then measure trends in extremes and multi-year cycles.</p>
         </div>
       </header>
 
@@ -394,8 +394,7 @@ export function ImportScreen() {
         >
           <div>
             <div className="uploader-title">Open station files</div>
-            <div className="uploader-sub">Drag and drop or browse. Accepts NOAA climate CSVs (GHCN-Daily, GHCN-Monthly / GSOM, GSOY, Local Climatological Data, and homogenized GHCNm v4), Excel
-              workbooks, annual series, and generic tables.</div>
+            <div className="uploader-sub">Drop files here or browse. Accepts NOAA climate CSVs (GHCN-Daily, GSOM, GSOY, Local Climatological Data, GHCNm v4), Excel workbooks, annual series, and generic tables.</div>
           </div>
           <button type="button" className="btn-maroon" onClick={() => fileInput.current?.click()} disabled={!!working}>
             Browse files
@@ -547,7 +546,7 @@ export function ImportScreen() {
             <div className="mapping-wrap">
               {!pending ? (
                 <p className="sec-note" style={{ margin: 0 }}>
-                  Open a file to map its columns. Year or date values, plus one value column, are needed.
+                  Open a file to map its columns. Needs a year or date column and a value column.
                 </p>
               ) : (
                 <>
@@ -711,7 +710,7 @@ function SheetPicker({ choice, busy, onChange, onCancel, onImport }: {
       ))}
       <div className="pick-actions">
         <span className="sec-note">
-          Each chosen sheet becomes a station. Formula and summary tabs rarely hold daily data.
+          Each selected sheet becomes a station. Formula and summary tabs rarely hold daily data.
           {others > 0 && ` ${others} other ${others === 1 ? 'file is' : 'files are'} added with them.`}
         </span>
         <span className="btn-group">

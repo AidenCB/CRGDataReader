@@ -77,7 +77,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
             ))}
           </div>
           <span className="tb-divider" aria-hidden="true" />
-          <div className="swatch-bar" role="group" aria-label="Cell fill colour">
+          <div className="swatch-bar" role="group" aria-label="Cell fill color">
             <span className="lbl">Fill</span>
             <button type="button" className="fill-swatch none" title="No fill" aria-label="No fill" onClick={() => p.onApplyFill(null)} />
             {FILLS.map((f) => (
@@ -113,7 +113,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
           <span className="tb-divider" aria-hidden="true" />
           {p.filter !== 'all' && (
             <button type="button" className="btn-outline" disabled={!p.hasVisibleRows} onClick={p.onExportFiltered}>
-              Export Filtered CSV
+              Export filtered CSV
             </button>
           )}
           <button type="button" className="btn-maroon sm" onClick={p.onExportAll}>
@@ -150,7 +150,7 @@ export function SheetToolbar(p: SheetToolbarProps) {
           <div className="sel-banner">
             <span>
               {fmtInt(p.deleteCount)} row{p.deleteCount === 1 ? '' : 's'} selected
-              {p.hiddenDeleteCount > 0 && <span className="amber-text"> · {fmtInt(p.hiddenDeleteCount)} hidden by the current filter</span>}
+              {p.hiddenDeleteCount > 0 && <span className="amber-text"> · {fmtInt(p.hiddenDeleteCount)} hidden by filter</span>}
             </span>
             <span className="btn-group">
               <button type="button" className="btn-outline sm" onClick={p.onDeleteRows}>

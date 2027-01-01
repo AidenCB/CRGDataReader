@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe('station sidebar', () => {
-  it('opens at its default width with a labelled, bounded separator', () => {
+  it('opens at its default width with a labeled, bounded separator', () => {
     show();
     const sep = separator();
     expect(cssWidth()).toBe('232px');
@@ -282,11 +282,11 @@ describe('station list', () => {
 
   it('shows a quiet note on Spreadsheet explaining full source records while keeping Period and Units visible', () => {
     show();
-    expect(screen.queryByText('Spreadsheet always shows full records in source units.')).toBeNull();
+    expect(screen.queryByText('Full records in source units.')).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Spreadsheet' }));
     const sidebar = document.getElementById('scope-sidebar')!;
-    expect(within(sidebar).getByText('Spreadsheet always shows full records in source units.')).toBeTruthy();
+    expect(within(sidebar).getByText('Full records in source units.')).toBeTruthy();
     expect(within(sidebar).getByRole('spinbutton', { name: 'Start year' })).toBeTruthy();
     expect(within(sidebar).getByRole('spinbutton', { name: 'End year' })).toBeTruthy();
     expect(within(sidebar).getByRole('group', { name: 'Display units' })).toBeTruthy();

@@ -9,7 +9,7 @@ const SPEED_PER_PX = 30;
 /**
  * Row selection by dragging from the gutter. Rows come from the pointer's
  * height within the scroll container, not from the element under it, so the
- * drag survives sideways drift and rows leaving the virtualised DOM.
+ * drag survives sideways drift and rows leaving the virtualized DOM.
  * Returns the function that starts a drag; `onRow` gets every row reached.
  */
 export function useRowDrag(scrollRef: RefObject<HTMLDivElement | null>, rowCount: number, onRow: (r: number) => void) {

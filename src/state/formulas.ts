@@ -22,7 +22,7 @@ export function parseFormula(source: string, columns: SheetColumn[]): Formula {
   while (token.lastIndex < text.length) {
     const position = token.lastIndex;
     const match = token.exec(text);
-    if (!match) throw new Error(`Unexpected character “${text.slice(position).trimStart()[0]}”. Use +, -, * or /.`);
+    if (!match) throw new Error(`Unexpected character “${text.slice(position).trimStart()[0]}”. Use +, -, *, or /.`);
     tokens.push(match[1]);
   }
 
@@ -101,7 +101,7 @@ export function formulaText(f: Formula, columns: SheetColumn[], nested = false):
   return nested ? `(${text})` : text;
 }
 
-/** Infer only unambiguous common operations. Other expressions can be labelled explicitly. */
+/** Infer only unambiguous common operations. Other expressions can be labeled explicitly. */
 export function suggestedUnit(f: Formula, cols: SheetColumn[]): string | null {
   if ('key' in f) return cols.find((c) => c.key === f.key)?.unit ?? null;
   if (!('op' in f)) return null;

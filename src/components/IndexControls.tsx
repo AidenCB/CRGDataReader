@@ -264,11 +264,15 @@ export function CustomIndexBuilder() {
         </label>
       </div>
       <div className="sec-note">
-        Each {c.season === 'Annual' ? 'year' : 'season'} needs at least 80% valid days.
-        {c.season === 'DJF' && ' December belongs to the following winter.'}
-        {degreeDays && ' Use a daily mean temperature such as TAVG for standard degree days.'}
-        {conditional && c.mode === 'percentile' && ' Each station uses its own cutoff from eligible periods.'}
-        {c.aggregation.startsWith('max_consecutive') && ' Missing days break a run.'}
+        {[
+          'Needs ≥80% valid days',
+          c.season === 'DJF' && 'DJF uses prior Dec',
+          degreeDays && 'Use daily mean temp (e.g., TAVG)',
+          conditional && c.mode === 'percentile' && 'Per-station cutoff from eligible periods',
+          c.aggregation.startsWith('max_consecutive') && 'Missing days break runs',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
       </div>
     </div>
   );

@@ -51,7 +51,7 @@ html, body {
 button, input, select, textarea { font: inherit; color: inherit; border-radius: var(--radius); }
 h1, h2, h3 { font-weight: 700; }
 
-/* Two-tone focus: a surface-coloured gap inside an accent ring reads on paper, white and tint. */
+/* Two-tone focus: a surface-colored gap inside an accent ring reads on paper, white, and tint. */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 2px var(--surface); }
 /* Controls inside clipping or tight containers draw the same ring inside their own edge. */
 :is(.ws-tab, .st-item, .seg-filter button, .unit-toggle button, .col-head, .idx-tab, .sb-toggle, .pick-row input):focus-visible {

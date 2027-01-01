@@ -29,7 +29,7 @@ export interface SheetSnapshot {
   columns: SheetColumn[];
   rows: SheetRow[];
   edited: Record<string, 1>; // `${rowId}:${colKey}`
-  fills: Record<string, string>; // `${rowId}:${colKey}` -> colour
+  fills: Record<string, string>; // `${rowId}:${colKey}` -> color
   repaired: Record<number, 1>; // rows auto-repaired at import (and not reverted)
 }
 

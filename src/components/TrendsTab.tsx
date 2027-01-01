@@ -119,14 +119,14 @@ function pPair(raw: number, adjusted: Num, adjust: boolean): string {
 function sigSentence(sig: Significance, rawSig: Significance): string {
   switch (sig) {
     case '**':
-      return 'Both tests find this trend statistically significant (**).';
+      return 'Significant on both tests (**).';
     case '*':
-      return 'Mann-Kendall finds a significant monotonic trend (*), but the linear test does not reach p < 0.05.';
+      return 'Mann-Kendall is significant (*); linear t-test is not.';
     case '†':
       if (rawSig === '**') {
-        return 'The linear test is significant (†), but Mann-Kendall is not once autocorrelation is accounted for.';
+        return 'Linear t-test is significant (†); Mann-Kendall is not after autocorrelation adjustment.';
       }
-      return 'The linear test is significant (†), but Mann-Kendall is not, so a few unusual years may be driving the fit.';
+      return 'Linear t-test is significant (†), not Mann-Kendall — outliers may drive the fit.';
     default:
       return '';
   }
@@ -402,7 +402,10 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             <span className="thresh-inline muted">Annual values as imported{valueUnit ? ` (${valueUnit})` : ''}</span>
           </>
         ) : it === 'monthly' ? (
-          <SeriesControls group="monthly" column={column} />
+          <>
+            <SeriesControls group="monthly" column={column} />
+            <span className="thresh-inline muted">Monthly values combined by period</span>
+          </>
         ) : it === 'custom' ? (
           <strong>{label}</strong>
         ) : (
@@ -487,14 +490,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             the median of all pairwise slopes.
           </p>
           <p>
-            <strong>Autocorrelation</strong> means neighboring years resemble each other, so a record holds less independent evidence than its number of
-            years suggests. With <em>Account for autocorrelation</em> on, both p-values allow for this. The linear test adjusts smoothly, using the
-            correlation between consecutive years (lag 1) to estimate how many independent years there are. Mann-Kendall uses the{' '}
-            <strong>Hamed-Rao</strong> correction, which counts only rank autocorrelations beyond the 95% threshold, so its p-value often does not change.
+            <strong>Autocorrelation</strong> means neighboring years resemble each other, reducing the effective number of independent years. With{' '}
+            <em>Account for autocorrelation</em> on, the linear t-test adjusts smoothly using lag-1 correlation, while Mann-Kendall uses the{' '}
+            <strong>Hamed-Rao</strong> correction (counting only rank autocorrelations past the 95% threshold, so its p-value often stays unchanged).
           </p>
           <p>
-            The adjustment is one-sided. It can only make a test stricter, when years are positively autocorrelated, and never makes a trend look more
-            significant. Turn it off to use the raw p-values, for example to check the linear test against Excel or SciPy.
+            The adjustment is one-sided: it only makes tests stricter under positive autocorrelation and never inflates significance. Turn it off for
+            unadjusted p-values (e.g., to match Excel or SciPy).
           </p>
           <p>
             Significance markers use the p-values listed first below the chart. <strong>**</strong> both tests p &lt; 0.05 · <strong>*</strong> Mann-Kendall only · <strong>†</strong> linear test
@@ -728,15 +730,11 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           {loading ? 'Comparing stations…' : 'No results'}
         </div>
       )}
-      {chart && (
-        <div className="inline-legend">
-          Click a station in the legend to hide or show it
-        </div>
-      )}
-      <p className="sec-note" style={{ margin: '0 0 4px' }}>
+      <p className="sec-note" style={{ margin: '6px 0 4px' }}>
         Common period {common[0]}–{common[1]}
         {isExtreme(it) ? ` · ${extremeCompareNote(it, s)}` : ''}
-        {state.stations.length > members.length ? ` · only ${scope.group} files are included` : ''}
+        {state.stations.length > members.length ? ` · ${scope.group} files only` : ''}
+        {chart ? ' · Click legend entries to toggle' : ''}
         {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
       </p>
       {gapNotes.length > 0 && (
@@ -797,8 +795,8 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
         </table>
       </div>
       <p className="stat-cite" style={{ marginTop: 10, marginBottom: 0 }}>
-        ** both linear t-test &amp; Mann-Kendall (p &lt; 0.05) · * Mann-Kendall only · † linear only · ns not significant ·{' '}
-        {s.adjustAutocorr ? 'p-values account for autocorrelation' : 'raw p-values, not adjusted for autocorrelation'}
+        ** both tests (p &lt; 0.05) · * Mann-Kendall only · † linear only · ns not significant ·{' '}
+        {s.adjustAutocorr ? 'autocorrelation-adjusted p-values' : 'unadjusted p-values'}
       </p>
       <div className="action-footer">
         <div className="btn-group">
@@ -829,16 +827,7 @@ export function TrendsTab() {
   if (group !== 'daily') {
     const type = group === 'monthly' ? 'monthly' : 'annual_series';
     if (scope.isCompare) return <CompareTrends it={type} />;
-    return st && (
-      <>
-        <p className="sec-note" style={{ margin: '0 0 10px' }}>
-          {group === 'monthly'
-            ? `${st.name} is a monthly file. Its months are combined into one value per year or season, so the daily-index tabs do not apply.`
-            : `${st.name} is an annual series; it is shown as imported, so the daily-index tabs do not apply.`}
-        </p>
-        <SingleTrends st={st} it={type} />
-      </>
-    );
+    return st && <SingleTrends st={st} it={type} />;
   }
 
   const tabs: [IndexType, string][] = [

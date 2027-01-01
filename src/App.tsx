@@ -32,7 +32,7 @@ function SyncNotice({ failed, onRetry }: { failed: FailedSync[]; onRetry: () => 
   return (
     <div className="inline-error" role="alert">
       <span>
-        The latest data for {names} did not reach the analysis tools, so results may be out of date: {failed[0].message}
+        Latest edits for {names} failed to sync; results may be stale: {failed[0].message}
       </span>
       <button type="button" className="link-btn" onClick={onRetry}>
         Try again

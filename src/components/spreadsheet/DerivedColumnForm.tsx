@@ -82,9 +82,8 @@ export function DerivedColumnForm({ snap, nextKey, onCreate, onCancel }: Props) 
       </div>
       {error && <div className="amber-text" role="alert">{error}</div>}
       <div className="sec-note">
-        Use +, -, * and / with column names, e.g. (TMAX + TMIN) / 2. Results update on all rows in source units.
-        Missing inputs and division by zero leave a blank.
-        {parsed.formula && snap.rows.length > 0 && <strong> First row {first == null ? 'is blank' : `= ${first} ${resultUnit ?? ''}`}.</strong>}
+        Use +, -, *, and / with column names (e.g., (TMAX + TMIN) / 2) · Source units · Blank on missing inputs or ÷0.
+        {parsed.formula && snap.rows.length > 0 && <strong> First row {first == null ? 'is blank' : `= ${first}${resultUnit ? ` ${resultUnit}` : ''}`}.</strong>}
       </div>
     </form>
   );

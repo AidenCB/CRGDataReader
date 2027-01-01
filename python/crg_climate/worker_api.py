@@ -291,9 +291,8 @@ def _attribute_pairwise(hom: Dict[str, Any], series: Dict[str, Any], ref_idx: Li
     if pairs and hom["shift_detected"] and confirmations < needed:
         hom["shift_detected"] = False
         hom["attributed_to_reference"] = True
-        hom["note"] = ("A step appears against the regional reference, but one-to-one comparisons with the "
-                       "other stations do not place it at this station; a neighbouring station is the likelier "
-                       "source.")
+        hom["note"] = ("A step appears against the regional reference, but pairwise comparisons do not "
+                       "place it at this station; a neighboring station is the likely source.")
 
 
 def _variable_homogeneity(st: Dict[str, Any], variable: Optional[str], p: Dict[str, Any],

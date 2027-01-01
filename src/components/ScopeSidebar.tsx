@@ -118,7 +118,7 @@ function ScopeControls({ shifted, idPrefix }: { shifted: Record<string, string[]
               className="st-item st-compare"
               aria-pressed={selected === 'all'}
               disabled={isSheet}
-              title={isSheet ? 'The spreadsheet shows one station at a time' : undefined}
+              title={isSheet ? 'Spreadsheet shows one station at a time' : undefined}
               onClick={() => dispatch({ type: 'select', id: 'all' })}
             >
               <span className="st-item-name">Compare All</span>
@@ -129,7 +129,7 @@ function ScopeControls({ shifted, idPrefix }: { shifted: Record<string, string[]
           )}
         </div>
         {scope.isCompare && <CompareGroupSelect />}
-        {isSheet && <p className="sb-note">Spreadsheet always shows full records in source units.</p>}
+        {isSheet && <p className="sb-note">Full records in source units.</p>}
       </section>
 
       {scope.bounds && (
@@ -196,7 +196,7 @@ export function ScopeSidebar({ shifted, collapsed, onToggle }: { shifted: Record
           aria-expanded={!collapsed}
           aria-controls={BODY_ID}
           aria-label="Station panel"
-          title={collapsed ? 'Show the station panel' : 'Hide the station panel'}
+          title={collapsed ? 'Show station panel' : 'Hide station panel'}
           onClick={toggle}
         >
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">

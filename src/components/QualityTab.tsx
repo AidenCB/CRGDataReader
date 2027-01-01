@@ -74,11 +74,11 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
         </table>
       </div>
       <p className="sec-note">
-        Completeness counts observed {period} within this station’s record in {first}–{last}.{' '}
+        Completeness covers {first}–{last}. A valid year needs{' '}
         {period === 'months'
-          ? 'A valid year needs at least 10 of its 12 months.'
-          : `A valid year needs observations on at least ${fmtPct(coverage.min_valid_fraction * 100, 0)} of all calendar days.`}
-        {anyGaps && ' Valid years with a whole month missing are still analyzed, but their counts can miss that season’s extremes.'}
+          ? 'at least 10 of its 12 months.'
+          : `at least ${fmtPct(coverage.min_valid_fraction * 100, 0)} of calendar days.`}
+        {anyGaps && ' Years missing a whole month stay in, though seasonal extremes may be missed.'}
       </p>
     </>
   );
@@ -179,7 +179,7 @@ function HomogeneityChart({ station, series, hom, yearStart, yearEnd, stale }: {
         <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
       </div>
       <span className="sec-note">
-        {difference ? 'Station minus the aligned regional reference' : 'Raw station values for context. The tests use the difference.'}
+        {difference ? 'Station minus aligned regional reference' : 'Raw annual values (tests use the difference)'}
       </span>
     </div>
   ) : <span className="sec-note">Station values by year</span>;
@@ -220,7 +220,7 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
     ledger = [
       { term: 'Pettitt', value: `${pText(hom.pettitt_p)}${petYear}` },
       { term: 'SNHT T₀', value: `${fmtNum(hom.snht_t0, 1)} (critical ${fmtNum(hom.snht_critical, 1)}${snhtYear})` },
-      ...(hom.mode === 'relative' && hom.pairwise?.length && hom.shift_detected
+      ...(hom.mode === 'relative' && hom.pairwise?.length && (hom.shift_detected || hom.attributed_to_reference)
         ? [{ term: 'Pairwise check', value: `${hom.pairwise_confirmations} of ${hom.pairwise.length} stations confirm` }]
         : []),
     ];
@@ -230,8 +230,8 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
       lead = (
         <div className="stat-lead warn-accent" role="note">
           Possible abrupt shift beginning {hom.break_year} in {label} ({delta}
-          {hom.mode === 'relative' ? ' relative to the other stations' : ''}). Check the station history for an instrument or site change before
-          interpreting the size of any trend.
+          {hom.mode === 'relative' ? ' relative to other stations' : ''}). Check station history for an instrument or site change before
+          interpreting trends.
           <div className="warn-actions">
             <button
               type="button"
@@ -240,19 +240,20 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
             >
               Analyze {hom.break_year}–{scope.yearEnd} only
             </button>
-            <span className="sec-note">Sets the workspace range to the years after the break</span>
           </div>
         </div>
       );
-    } else {
-      const attributed = hom.attributed_to_reference;
+    } else if (hom.attributed_to_reference) {
       lead = (
         <p className="stat-lead">
-          No abrupt shift detected in {label} ({scope.yearStart}–{scope.yearEnd}).
-          {attributed ? ' A step appears against the regional reference, but one-to-one comparisons place it at a neighbouring station.' : ''}
-          {!attributed && hom.pettitt_significant !== hom.snht_significant
-            ? ' One of the two tests points to a possible change, but they do not agree, so no break is reported.'
-            : ''}
+          No shift detected at {st.name} ({scope.yearStart}–{scope.yearEnd}) — the step in the difference chart traces to a neighbor station.
+        </p>
+      );
+    } else {
+      lead = (
+        <p className="stat-lead">
+          No abrupt shift detected in {label} ({scope.yearStart}–{scope.yearEnd})
+          {hom.pettitt_significant !== hom.snht_significant ? '; only one test is significant.' : '.'}
         </p>
       );
     }
@@ -293,26 +294,25 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
       {hom && series && hom.n >= 3 && <HomogeneityChart station={st.name} key={`${st.id}:${varKey}`} series={series} hom={hom} yearStart={scope.yearStart} yearEnd={scope.yearEnd} stale={stale} />}
       {hom?.mode === 'single' && (
         <p className="sec-note" style={{ margin: '0 0 8px' }}>
-          A genuine long-term trend can also look like a shift in a single-station test.
-          {annual ? '' : ' Load neighbouring stations to compare against them.'}
+          A long-term trend can look like a shift in a single-station test.
+          {annual ? '' : ' Load neighboring stations for a relative comparison.'}
         </p>
       )}
       <details className="plain-details">
         <summary>What is homogeneity?</summary>
         <div className="details-body">
           <p>
-            A station record is <strong>homogeneous</strong> when its changes come only from weather and climate. Instrument swaps, station moves and
-            changes in observing time can add an abrupt, artificial step, making the station’s record <strong>inhomogeneous</strong>.
+            A station record is <strong>homogeneous</strong> when its changes come only from weather and climate. Instrument swaps, station moves, and
+            observing-time changes can introduce an artificial step, making the record <strong>inhomogeneous</strong>.
           </p>
           <p>
-            <strong>Pettitt</strong> (rank-based) and <strong>SNHT</strong> (Standard Normal Homogeneity Test) each look for one abrupt step in the
-            annual series. Both tests must be significant at the 95% level and place the break within five years of each other.
+            <strong>Pettitt</strong> (rank-based) and <strong>SNHT</strong> (Standard Normal Homogeneity Test) each test for one abrupt step in the
+            annual series. Both must reach 95% significance and place the break within five years of each other.
           </p>
           <p>
-            With neighbouring stations, we subtract each neighbour’s annual value from the station’s value and remove the usual difference
-            over overlapping years. The tests use the median of these differences each year. This reduces the effect of shared trends and
-            changes in which neighbours have data. With multiple neighbours, we also check each pair for a matching break.
-            Years with fewer than 80% valid days (or months, in a monthly file) are left out.
+            With neighboring stations, each neighbor’s annual value is subtracted from this station and aligned over their overlapping years. The
+            tests run on the annual median difference, reducing shared climate trends and changing neighbor coverage. With multiple neighbors, each
+            pair is also checked for a matching break. Years with fewer than 80% valid days (or months, in a monthly file) are excluded.
           </p>
         </div>
       </details>
@@ -320,23 +320,22 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
         <summary>Why doesn’t DataReader auto-adjust breaks?</summary>
         <div className="details-body">
           <p>
-            Adjusting a record for a confirmed instrument or site change is called <strong>homogenization</strong>. It is real climate science, not
-            falsifying data, <strong>when</strong> it rests on the station’s documented history and on methods that treat seasons and extremes separately.
+            Adjusting a record for a confirmed instrument or site change is called <strong>homogenization</strong>. It is valid climate science{' '}
+            <strong>when</strong> grounded in station history and methods that treat seasons and extremes separately.
           </p>
           <p>
-            A one-click offset is not that. Instrument changes often affect summer and winter by very different amounts, so adding one number to
-            every day can <strong>create false trends in extreme days</strong>. Rain cannot be shifted this way at all: it would turn dry days wet and
-            move storms across their thresholds.
+            A flat offset is not homogenization. Instrument changes often affect summer and winter differently, so adding one constant to every day
+            can <strong>create false trends in extremes</strong>. Precipitation cannot be shifted this way at all: it turns dry days wet and moves
+            storms across thresholds.
           </p>
           <p>
-            Subtracting the difference between the before and after averages can also <strong>remove real change</strong>, such as climate warming or
-            the growth of a local urban heat island.
+            Subtracting the before-and-after mean difference can also <strong>erase real climate change</strong> or local urban warming.
           </p>
           <p>
-            <strong>What to do instead:</strong> check the station’s history for a move or instrument change. Compare the trends before and after the
-            break in Climate Trends, or analyze only the years after it. For adjusted long-term mean temperatures, import a homogenized monthly
-            dataset such as <strong>NOAA GHCNm v4</strong>. DataReader opens these monthly CSVs directly, splits the stations and averages the months
-            into yearly or seasonal values, so you do not need to average anything first.
+            <strong>What to do instead:</strong> check station history for a move or instrument change, compare trends before and after the break in
+            Climate Trends, or analyze only the years after it. For adjusted mean temperatures, import a homogenized monthly dataset such as{' '}
+            <strong>NOAA GHCNm v4</strong>. DataReader opens these monthly CSVs directly, splits the stations, and averages the months into yearly or
+            seasonal values.
           </p>
         </div>
       </details>
@@ -380,9 +379,7 @@ function SingleStation({ st }: { st: StationMeta }) {
         </details>
       )}
       {annual ? (
-        <p className="info-note">
-          {st.name} is an annual series, so daily coverage does not apply. The homogeneity check below runs directly on its annual values.
-        </p>
+        <p className="info-note">Annual series — tested directly for homogeneity below.</p>
       ) : (
         <div className={res.stale ? 'is-stale' : undefined}>
           <div className="sec-head">
@@ -483,9 +480,9 @@ function CompareTable() {
         </table>
       </div>
       <p className="stat-cite" style={{ marginTop: 10 }}>
-        Coverage is the share of days (or months, in a monthly file) with a valid value within each station's record in this range.
-        {hasDaily && ' Homogeneity is tested on annual TMIN, TMAX and PRCP against the other daily stations.'}
-        {hasSeries && ' Monthly and annual files are tested on the analyzed column.'}
+        Coverage is the share of valid days (or months) within each station’s record in this range.
+        {hasDaily && ' Homogeneity tests annual TMIN, TMAX, and PRCP against other daily stations.'}
+        {hasSeries && ' Monthly and annual files test the analyzed column.'}
       </p>
     </>
   );

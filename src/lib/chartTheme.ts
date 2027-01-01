@@ -1,7 +1,7 @@
 import type { ChartStyle } from '../state/chartStyle';
 import type { PlotLayout } from 'plotly.js-cartesian-dist-min';
 
-/** Chart colours, matched to the stylesheet's tokens. */
+/** Chart colors, matched to the stylesheet's tokens. */
 export const C = {
   maroon: '#862633',
   maroonDark: '#681C27',
@@ -22,7 +22,7 @@ export const C = {
   gray: '#7A6E67',
 };
 
-/** Categorical series colours for multi-station overlays. */
+/** Categorical series colors for multi-station overlays. */
 export const SERIES_COLORS = ['#862633', '#2D5D8A', '#B45309', '#2B6E4A', '#6B4E9B', '#5C5556', '#0E7490', '#9D174D'];
 
 export const FONT = '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';

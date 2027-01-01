@@ -29,7 +29,7 @@ describe('fixed temperature-extreme cutoffs', () => {
 
   it('describe the engine cutoff without rounding a fixed value to one decimal', () => {
     const note = (value: number) => extremeCutoffNote('TMAX', { mode: 'fixed', value, unit: '°F', comparison: '>' }, 1980, 2020);
-    expect(note(90.04)).toBe('Counts days with TMAX > 90.04°F, a fixed cutoff that does not depend on the years analyzed.');
+    expect(note(90.04)).toBe('Fixed cutoff: TMAX > 90.04°F.');
     expect(note(90.01)).not.toBe(note(90.04));
   });
 });

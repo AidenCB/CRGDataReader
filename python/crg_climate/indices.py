@@ -343,7 +343,7 @@ def _custom_values(spec, variable, arr, years, eligible, src, disp, notes):
         raise ValueError(f"Choose an aggregation from {_CUSTOM_AGGREGATIONS}.")
     season = spec.get("season", "Annual")
     if season == "DJF":
-        notes.append("DJF includes December of the previous year and January–February of the labelled year.")
+        notes.append("DJF includes December of the previous year and January–February of the labeled year.")
     if agg in ("mean", "sum"):
         reduce = np.nanmean if agg == "mean" else np.nansum
         values = [clean_float(reduce(_convert_custom(arr[eligible[y]], src, disp))) if y in eligible else None
@@ -523,7 +523,7 @@ def compute_monthly_index(
     if aggregation == "sum":
         notes.append("Sums include observed months only.")
     if season == "DJF":
-        notes.append("DJF includes December of the previous year and January–February of the labelled year.")
+        notes.append("DJF includes December of the previous year and January–February of the labeled year.")
     return {
         "index_type": "monthly",
         "label": f"{season} {'mean' if aggregation == 'mean' else 'total'} {value_column}",
