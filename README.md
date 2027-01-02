@@ -18,6 +18,20 @@ Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Py
   <em>Cycles states a finding above each chart. No spectral peak clears the 95% red-noise threshold over the full record. The wavelet analysis shows significant power at periods of 2.2–3.1 years, mainly during 2002–2013.</em>
 </p>
 
+## Architecture
+
+The website and the MCP server share one climate engine, so they use the same statistics code:
+
+```text
+python/crg_climate/   (Python + numpy)
+├── src/worker/   → Pyodide Web Worker → React UI in src/
+└── mcp-server/   → local Python process → AI agents, over stdin/stdout
+```
+
+- **Engine:** `python/crg_climate/` holds the trend, spell, air-mass, spectral, wavelet and data-quality math. Both sides call it through `worker_api.py`.
+- **Website:** The build copies the engine's `.py` files into the site. A Web Worker runs them with Pyodide, which keeps the page responsive and your data in the browser.
+- **MCP server:** `mcp-server/` installs the same package and exposes it as read-only tools limited to one data folder.
+
 ## What it does
 
 - **Import & spreadsheet:** Opens the main NOAA climate CSVs (see [Supported files](#supported-files)), Excel workbooks (`.xlsx`/`.xls`, with a sheet picker that preselects NOAA daily data in multi-sheet workbooks), pre-computed annual `.txt` series, and generic tables with column mapping. Includes a virtualized spreadsheet for sorting, filtering, editing, and exporting large daily tables, with local browser autosave.
