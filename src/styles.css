@@ -706,18 +706,9 @@ body.is-resizing-sidebar .ws-canvas { pointer-events: none; }
   overflow-wrap: anywhere;
 }
 .sans-sym { font-family: var(--font-sans); font-weight: 600; }
-.sig-reading::before {
-  content: "";
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 6px;
-  vertical-align: 0.1em;
-  border-radius: 50%;
-  background: var(--line);
-}
-.sig-both::before { background: var(--positive); }
-.sig-one::before { background: var(--warning-line); }
+.sig-both { color: var(--positive); }
+.sig-one { color: var(--warning); }
+.sig-ns { color: var(--muted); }
 
 /* Keep controls outside the measured chart element so chart heights stay exact. */
 .chart-slot { margin: 0 0 14px; position: relative; padding: 0; background: var(--surface); }

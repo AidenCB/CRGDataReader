@@ -242,6 +242,7 @@ describe('autocorrelation setting', () => {
       'Sen slope': '+1.0 per decade',
       'Years': 'n = 4',
     });
+    expect(screen.getByText('Linear test only').classList.contains('sig-one')).toBe(true);
     await screen.findByText(/^Before 2001/);
     const calls = vi.mocked(climate.call).mock.calls.length;
     fireEvent.click(toggle());
@@ -252,6 +253,7 @@ describe('autocorrelation setting', () => {
       'Linear t-test': 'p = 0.01 (adj. p = 0.02)',
       'Mann-Kendall': 'p = 0.03 (adj. p = 0.09) · τ +0.50',
     });
+    expect(screen.getByText('Both tests (p < 0.05)').classList.contains('sig-both')).toBe(true);
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
   });
 
@@ -272,6 +274,7 @@ describe('autocorrelation setting', () => {
     await screen.findByRole('heading', { name: 'No clear trend in hot days at A' });
     expect(screen.getByText('Fitted slope +2.0 per decade · 1998–2002')).toBeTruthy();
     expect(readings().Significance).toBe('Not significant');
+    expect(screen.getByText('Not significant').classList.contains('sig-ns')).toBe(true);
     fireEvent.click(screen.getByText('Compare All'));
     await screen.findByRole('heading', { name: 'No clear trend in hot days across 2 stations' });
     fireEvent.click(toggle());
