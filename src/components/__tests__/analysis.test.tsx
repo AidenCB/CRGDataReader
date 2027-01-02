@@ -233,7 +233,7 @@ describe('autocorrelation setting', () => {
     const headline = () => screen.getByRole('heading', { name: /A gained/ }).textContent;
     const summary = headline();
     expect(summary).toBe('A gained 2.0 hot days per decade');
-    expect(screen.getByText(/1998–2002 · up 0.8 days\/year/)).toBeTruthy();
+    expect(screen.getByText(/1998–2002 · up 0.8 days over the period/)).toBeTruthy();
     expect(toggle().checked).toBe(true);
     expect(readings()).toEqual({
       'Significance': 'Linear test only',
@@ -276,6 +276,26 @@ describe('autocorrelation setting', () => {
     await screen.findByRole('heading', { name: 'No clear trend in hot days across 2 stations' });
     fireEvent.click(toggle());
     expect(screen.getByRole('heading', { name: 'Hot days across 2 stations — 1 of 2 significant' })).toBeTruthy();
+  });
+
+  it('keeps the original casing of custom labels in non-significant findings', async () => {
+    const label = 'DJF mean TMAX (°F)';
+    vi.mocked(climate.call).mockImplementation((fn, payload, scope = '') => {
+      const result = fixture(fn, payload as Record<string, unknown>);
+      if (result.trends) {
+        result.index.label = label;
+        result.trends.stats.significance_adjusted = 'ns';
+      }
+      for (const row of result.rows ?? []) {
+        row.label = label;
+        row.significance_adjusted = 'ns';
+      }
+      return { scope, id: 99, promise: Promise.resolve(result) };
+    });
+    show({ tab: 'trends', index: 'custom', customIndex: { ...INITIAL_STATE.settings.customIndex, column: 'TMAX', season: 'DJF' } });
+    await screen.findByRole('heading', { name: 'No clear trend in DJF mean TMAX (°F) at A' });
+    fireEvent.click(screen.getByText('Compare All'));
+    await screen.findByRole('heading', { name: 'No clear trend in DJF mean TMAX (°F) across 2 stations' });
   });
 
   it('explains disagreement when only the unadjusted linear test is significant', async () => {
@@ -410,7 +430,7 @@ describe('daily analysis views', () => {
     expect(screen.getByRole('button', { name: 'Fixed °F' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByRole('combobox', { name: 'Baseline' })).toBeNull();
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 90, unit: '°F' } }));
-    await screen.findByText('Annual days above 90°F · fixed threshold · 1998–2002 · up 0.8 days/year');
+    await screen.findByText('Annual days above 90°F · fixed threshold · 1998–2002 · up 0.8 days over the period');
     const fixed = screen.getByLabelText('Hot Days cutoff in °F');
     fireEvent.change(fixed, { target: { value: '91' } });
     fireEvent.blur(fixed);

@@ -169,7 +169,7 @@ function HomogeneityChart({ station, series, hom, yearStart, yearEnd, stale }: {
         margin: { l: 42, r: 12, t: header.topMargin, b: 34 },
         annotations: [header.annotation],
         xaxis: axis({ showgrid: false, range: [yearStart - 0.5, yearEnd + 0.5], dtick: yearEnd - yearStart > 40 ? 10 : 5 }),
-        yaxis: axis({ showline: false, ticks: '' }),
+        yaxis: axis({ showline: false, ticks: '', ticklabelstandoff: 8 }),
         shapes,
       }),
     };

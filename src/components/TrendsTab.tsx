@@ -38,6 +38,10 @@ function subject(it: AnyIndexType, column: string | null): string {
   return it === 'monthly' || it === 'annual_series' ? column ?? 'Series' : SUBJECT[it];
 }
 
+function inlineSubject(it: AnyIndexType, label: string): string {
+  return it === 'monthly' || it === 'annual_series' || it === 'custom' ? label : label.toLowerCase();
+}
+
 function perDecadeUnit(unit: string | null): string {
   if (!unit) return 'per decade';
   return `${unit} per decade`;
@@ -127,7 +131,7 @@ function FindingHeader({ title, subtitle }: { title: string; subtitle: string })
 function totalChange(change: number, unit: string | null): string {
   const magnitude = Math.abs(change);
   const digits = magnitude >= 10 ? 0 : autoDigits(change);
-  return `${change >= 0 ? 'up' : 'down'} ${tidy(magnitude, digits)}${unit ? ` ${unit}` : ''}`;
+  return `${change >= 0 ? 'up' : 'down'} ${tidy(magnitude, digits)}${unit ? ` ${unit}` : ''} over the period`;
 }
 
 function SegmentTrend({ name, segment, unit, adjust }: { name: string; segment: TrendSegment; unit: string | null; adjust: boolean }) {
@@ -210,7 +214,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
   const chart = useMemo(() => {
     if (!r) return null;
     const { trends, index } = r;
-    const { axis, baseLayout, yHeader } = chartTheme(style);
+    const { axis, baseLayout, yHeader, scale } = chartTheme(style);
     const hasTrend = s.layers.trend && trends.trend_line.some((v) => v !== null);
     const annual = annualSeriesStyle(style, hasTrend || s.layers.gauss);
     const trend = seriesStyle(style, 'trend', 'Linear trend');
@@ -257,12 +261,13 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       });
     }
     const header = yHeader(yAxisTitle(it, index.unit, valueUnit, index.variable, index.label));
-    // Both charts keep the same side margins, so their year axes line up.
+    // Reserve room for signed residual ticks on both plots so their years line up.
+    const margins = { l: s.layers.resid ? Math.ceil(44 * scale) : 42, r: 12, b: 34 };
     const layout = baseLayout({
-      margin: { l: 42, r: 12, t: header.topMargin, b: 34 },
+      margin: { ...margins, t: header.topMargin },
       annotations: [header.annotation],
       xaxis: axis({ showgrid: false, range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ showline: false, ticks: '', rangemode: index.unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
+      yaxis: axis({ showline: false, ticks: '', ticklabelstandoff: 8, rangemode: index.unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
     });
     const resid = trends.residuals;
     const maxAbs = Math.max(1e-9, ...resid.map((v) => (v === null ? 0 : Math.abs(v))));
@@ -280,11 +285,11 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     ];
     const residHeader = yHeader('Residual');
     const residLayout = baseLayout({
-      margin: { l: 42, r: 12, t: residHeader.topMargin, b: 34 },
+      margin: { ...margins, t: residHeader.topMargin },
       annotations: [residHeader.annotation],
       bargap: 0.15,
       xaxis: axis({ showgrid: false, range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ showline: false, ticks: '', range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
+      yaxis: axis({ showline: false, ticks: '', ticklabelstandoff: 8, range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
     });
     return { traces, layout, residData, residLayout, series, layers: { annual, trend, gauss, resid: pos } };
   }, [r, style, s.layers, scope.yearStart, scope.yearEnd, it, valueUnit]);
@@ -315,7 +320,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       const last = validYears[validYears.length - 1];
       const period = `${first}–${last}`;
       if (sig === 'ns') {
-        lead = <FindingHeader title={`No clear trend in ${label.toLowerCase()} at ${st.name}`}
+        lead = <FindingHeader title={`No clear trend in ${inlineSubject(it, label)} at ${st.name}`}
           subtitle={`Fitted slope ${fmtSigned(slope, d)} ${perDecadeUnit(unit)} · ${period}`} />;
       } else {
         const count = isExtreme(it) || it === 'heavy' || it === 'storm5';
@@ -324,8 +329,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           ? `${st.name} ${slope >= 0 ? 'gained' : 'lost'} ${amount} ${label.toLowerCase()} per decade`
           : `${label} at ${st.name} ${slope >= 0 ? 'rose' : 'fell'} ${amount} ${perDecadeUnit(unit)}`;
         const noun = it === 'warm_nights' || it === 'cold' ? 'nights' : it === 'storm5' ? 'events' : 'days';
-        const changeUnit = count ? `${noun}/year` : it === 'prcp' ? `${unit}/year` : unit;
-        const change = totalChange(lin.slope_per_year * (last - first), changeUnit);
+        const change = totalChange(lin.slope_per_year * (last - first), count ? noun : unit);
         let definition = it === 'prcp' ? 'Annual precipitation total' : count ? r.index.label : '';
         if (isExtreme(it) && r.index.cutoff_value != null) {
           const aboveBelow = EXTREMES[it].comparison === '>' ? 'above' : 'below';
@@ -433,7 +437,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         </>
       ) : (
         <div className="chart-placeholder" style={{ height }}>
-          Computing {label.toLowerCase()}…
+          Computing {inlineSubject(it, label)}…
         </div>
       )}
 
@@ -557,20 +561,21 @@ function escapeHover(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function comparisonFinding(rows: CompareRow[], label: string, adjust: boolean, valueUnit: string | null) {
+function comparisonFinding(rows: CompareRow[], label: string, adjust: boolean, valueUnit: string | null, names: ReadonlyMap<string, string>) {
+  const it = rows[0].index_type;
   const n = rows.length;
   const slopes = rows.flatMap((r) => r.slope_per_decade == null ? [] : [r.slope_per_decade]);
   const sigCount = rows.filter((r) => activeSig(r, adjust) !== 'ns').length;
   const stations = n === 1 ? '1 station' : `${n} stations`;
   let title = `${label} across ${stations} — ${sigCount} of ${n} significant`;
-  if (!slopes.length) title = `Too few valid years to compare ${label.toLowerCase()}`;
-  else if (!sigCount) title = `No clear trend in ${label.toLowerCase()} across ${stations}`;
+  if (!slopes.length) title = `Too few valid years to compare ${inlineSubject(it, label)}`;
+  else if (!sigCount) title = `No clear trend in ${inlineSubject(it, label)} across ${stations}`;
   else if (sigCount === n && slopes.length === n) {
-    const where = n === 1 ? rows[0].station_name : `all ${stations}`;
+    const where = n === 1 ? names.get(rows[0].station_id) ?? rows[0].station_name : `all ${stations}`;
     if (slopes.every((v) => v > 0)) title = `${label} rose at ${where}`;
     if (slopes.every((v) => v < 0)) title = `${label} fell at ${where}`;
   }
-  const unit = rows[0].unit ?? valueUnit;
+  const unit = it === 'warm_nights' || it === 'cold' ? 'nights' : rows[0].unit ?? valueUnit;
   if (!slopes.length || rows.some((r) => r.unit !== rows[0].unit)) return { title, range: '' };
   const min = Math.min(...slopes);
   const max = Math.max(...slopes);
@@ -698,7 +703,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
         showlegend: true,
         legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 * scale } },
         xaxis: axis({ showgrid: false, range: [common[0] - 0.5, common[1] + 0.5] }),
-        yaxis: axis({ showline: false, ticks: '', rangemode: unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
+        yaxis: axis({ showline: false, ticks: '', ticklabelstandoff: 8, rangemode: unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
         annotations: [header.annotation],
       }),
     };
@@ -710,7 +715,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
 
   const label = it === 'custom' || it === 'monthly' ? rows[0]?.label : subject(it, column);
   const sharedUnit = members.every((m) => m.valueUnit === valueUnit) ? valueUnit : null;
-  const finding = rows.length ? comparisonFinding(rows, label, s.adjustAutocorr, sharedUnit) : null;
+  const finding = rows.length ? comparisonFinding(rows, label, s.adjustAutocorr, sharedUnit, names) : null;
   const subtitle = [
     `Common period ${common[0]}–${common[1]}`,
     finding?.range,
