@@ -142,9 +142,6 @@ function ScopeControls({ shifted, idPrefix }: { shifted: Record<string, string[]
             <span aria-hidden="true">–</span>
             <YearInput value={scope.yearEnd} label="End year" onCommit={(v) => setYears(scope.yearStart, v)} />
           </div>
-          <p className="sb-note">
-            Records {scope.bounds[0]}–{scope.bounds[1]}
-          </p>
           {scope.isCompare && scope.common && (scope.common[0] !== scope.yearStart || scope.common[1] !== scope.yearEnd) && (
             <p className="sb-note">
               Common period {scope.common[0]}–{scope.common[1]}

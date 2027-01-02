@@ -8,8 +8,8 @@ export interface LedgerEntry {
 }
 
 /**
- * Test statistics as a hairline-ruled list of readings: the name in Sans (τ and T₀
- * included), the reading in tabular Mono. Explanations stay in the prose around it.
+ * Test statistics use Sans for labels and Greek symbols, tabular Mono for readings.
+ * Explanations stay in the prose around the ledger.
  */
 export function StatLedger({ entries, label }: { entries: LedgerEntry[]; label: string }) {
   return (

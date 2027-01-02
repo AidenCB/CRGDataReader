@@ -31,6 +31,7 @@ function completeness(v?: CoverageVariable): string {
 }
 
 function CoverageTable({ coverage, variables }: { coverage: Coverage; variables: string[] }) {
+  const scope = useScope();
   const record = coverage.variables[variables[0]].yearly.filter((y) => y.record_days > 0);
   if (!record.length) return <p className="info-note">This station has no record in the selected years.</p>;
   const first = record[0].year;
@@ -74,7 +75,8 @@ function CoverageTable({ coverage, variables }: { coverage: Coverage; variables:
         </table>
       </div>
       <p className="sec-note">
-        Completeness covers {first}–{last}. A valid year needs{' '}
+        {(first > scope.yearStart || last < scope.yearEnd) && `Completeness covers ${first}–${last}. `}
+        A valid year needs{' '}
         {period === 'months'
           ? 'at least 10 of its 12 months.'
           : `at least ${fmtPct(coverage.min_valid_fraction * 100, 0)} of calendar days.`}
@@ -173,16 +175,11 @@ function HomogeneityChart({ station, series, hom, yearStart, yearEnd, stale }: {
     };
   }, [series, hom, yearStart, yearEnd, difference, relative, label, style]);
   const selector = relative ? (
-    <div className="chart-series">
-      <div className="seg-filter" role="group" aria-label="Homogeneity chart series">
-        <button type="button" aria-pressed={difference} onClick={() => setShowRaw(false)}>Tested difference</button>
-        <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
-      </div>
-      <span className="sec-note">
-        {difference ? 'Station minus aligned regional reference' : 'Raw annual values (tests use the difference)'}
-      </span>
+    <div className="seg-filter" role="group" aria-label="Homogeneity chart series">
+      <button type="button" aria-pressed={difference} onClick={() => setShowRaw(false)}>Tested difference</button>
+      <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
     </div>
-  ) : <span className="sec-note">Station values by year</span>;
+  ) : null;
   return (
     <ChartPlate left={selector} series={rows} plotRef={plotRef} disabled={stale}
       filename={safeFileName(`${station}_${series.variable}_${difference ? 'difference' : 'station'}_${yearStart}-${yearEnd}`)}>
@@ -344,7 +341,6 @@ function HomogeneitySection({ st, q, stale }: { st: StationMeta; q: QualityResul
 }
 
 function SingleStation({ st }: { st: StationMeta }) {
-  const scope = useScope();
   const quality = useQuality();
   const res = quality.byStation[st.id];
   const q = res?.data;
@@ -383,9 +379,7 @@ function SingleStation({ st }: { st: StationMeta }) {
       ) : (
         <div className={res.stale ? 'is-stale' : undefined}>
           <div className="sec-head">
-            <h2 className="sec-title">
-              Variable coverage ({scope.yearStart}–{scope.yearEnd})
-            </h2>
+            <h2 className="sec-title">Variable coverage</h2>
             <span className="sec-note">{repairSummary(st, cov)}</span>
           </div>
           {!cov || vars.length === 0 ? (
@@ -410,9 +404,7 @@ function CompareTable() {
   return (
     <>
       <div className="sec-head">
-        <h2 className="sec-title">
-          Station quality summary ({scope.yearStart}–{scope.yearEnd})
-        </h2>
+        <h2 className="sec-title">Station quality summary</h2>
       </div>
       <div className="table-scroll">
         <table className="cmp-table">

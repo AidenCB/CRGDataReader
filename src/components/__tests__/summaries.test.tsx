@@ -129,7 +129,7 @@ describe('monthly files', () => {
   it('Trends analyzes the default column and follows the column and season', async () => {
     show([monthly('A')], { tab: 'trends' });
     expect(screen.queryByRole('tab')).toBeNull();
-    await screen.findByText(/fewer than 80% valid months include 1952/);
+    await screen.findByText(/Excluded \(<80% months\): 1952\./);
     expect(last('api_index_and_trends')).toMatchObject({ index_type: 'monthly', value_column: 'temp_f_adj', season: 'Annual' });
     expectHorizontalHeading(layoutOf(/^Annual mean/), 'Annual mean temp_f_adj (°F)');
     select('Column', 'temp_f_raw');

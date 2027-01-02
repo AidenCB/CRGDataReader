@@ -404,7 +404,7 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         {r.mesa && mesaChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
             <ChartPlate
-              left={<span className="sec-note">AR order {r.mesa.ar_order} ({arMode}) · 2–32 yr log period</span>}
+              left={<span className="sec-note">AR order {r.mesa.ar_order} ({arMode})</span>}
               series={mesaChart.series}
               plotRef={mesaRef}
               disabled={res.stale}
@@ -430,7 +430,6 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         {r.wavelet && cwtChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
             <ChartPlate
-              left={<span className="sec-note">2–32 yr log period</span>}
               series={cwtChart.series}
               wavelet
               plotRef={cwtRef}
@@ -463,6 +462,19 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
   return { body, exportSeries };
 }
 
+function WhyDetrend() {
+  return (
+    <details className="plain-details">
+      <summary>Why detrend?</summary>
+      <div className="details-body">
+        A long-term trend leaks power into the longest periods and can mask real cycles; removing the linear trend isolates repeating multi-year
+        cycles. The 9-yr Gaussian low-pass keeps the trend and slow swings while damping cycles shorter than ~9 yr (a 5-yr cycle keeps about
+        17% of its amplitude).
+      </div>
+    </details>
+  );
+}
+
 /** Single-station view with series data exports in the bottom action footer. */
 function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexType; children: ReactNode }) {
   const { body, exportSeries } = useSingleCycles(st, it);
@@ -470,6 +482,7 @@ function SingleCyclesView({ st, it, children }: { st: StationMeta; it: AnyIndexT
     <>
       {children}
       {body}
+      <WhyDetrend />
       <div className="action-footer">
         <div className="btn-group">
           <button type="button" className="btn-outline" disabled={!exportSeries} onClick={() => exportSeries?.txt()}>
@@ -522,7 +535,7 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
       </div>
       {chart ? (
         <ChartPlate
-          left={<span className="sec-note">{common ? `Common period ${common[0]}–${common[1]} · ` : ''}2–32 yr log period</span>}
+          left={common && <span className="sec-note">Common period {common[0]}–{common[1]}</span>}
           series={chart.series}
           plotRef={ref}
           disabled={results.some((r) => r.loading)}
@@ -539,6 +552,7 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
       {ready.length > 0 && <p className="stat-lead">Peaks above the 95% level — {sig}.</p>}
       {failed.length > 0 && <p className="stat-cite">{failed.map((f) => `${f.st.name}: ${f.msg}`).join(' · ')}</p>}
       <p className="sec-note">Select a single station to see its wavelet scalogram.</p>
+      <WhyDetrend />
     </>
   );
 }
@@ -589,14 +603,6 @@ export function CyclesTab() {
               ))}
             </select>
           </label>
-          <details className="plain-details">
-            <summary>Why detrend?</summary>
-            <div className="details-body" style={{ maxWidth: 440 }}>
-              A long-term trend leaks power into the longest periods and can mask real cycles; removing the linear trend isolates repeating multi-year
-              cycles. The 9-yr Gaussian low-pass keeps the trend and slow swings while damping cycles shorter than ~9 yr (a 5-yr cycle keeps about
-              17% of its amplitude).
-            </div>
-          </details>
         </div>
       </div>
       {it === 'custom' && <CustomIndexBuilder />}

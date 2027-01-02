@@ -96,7 +96,7 @@ function StyleTray({ series, wavelet }: { series: SeriesStyle[]; wavelet: boolea
 }
 
 interface PlateProps {
-  left: ReactNode;
+  left?: ReactNode;
   series?: SeriesStyle[];
   wavelet?: boolean;
   plotRef: RefObject<PlotHandle | null>;
@@ -121,11 +121,11 @@ export function ChartPlate({ left, series, wavelet = false, plotRef, filename, d
         {left}
         <div className="plate-actions">
           {series && (
-            <button type="button" className="btn-outline sm" ref={trigger} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+            <button type="button" className="btn-quiet sm" ref={trigger} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
               Chart style <span aria-hidden="true">{open ? '▴' : '▾'}</span>
             </button>
           )}
-          <button type="button" className="btn-outline sm" disabled={disabled} onClick={() => void plotRef.current?.downloadPng(filename)}>
+          <button type="button" className="btn-quiet sm" disabled={disabled} onClick={() => void plotRef.current?.downloadPng(filename)}>
             Download PNG
           </button>
         </div>

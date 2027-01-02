@@ -74,7 +74,7 @@ function LayerChecks({ annual, trend, gauss, resid }: {
               borderTopColor: item.color, borderTopWidth: Math.max(2.5, item.width),
               borderTopStyle: item.dash === 'dash' ? 'dashed' : item.dash === 'dot' ? 'dotted' : 'solid',
             }} />
-            {name === 'resid' ? 'Residuals panel' : item.label}
+            {name === 'resid' ? 'Residuals' : item.label}
           </label>
         );
       })}
@@ -105,38 +105,22 @@ function activeSig(r: { significance: Significance; significance_adjusted: Signi
 function pPair(raw: number, adjusted: Num, adjust: boolean): string {
   if (adjusted === null) {
     const missing = 'no adjusted p, too few independent years';
-    return adjust ? `${missing} (unadjusted ${pText(raw)})` : `${pText(raw)} (${missing})`;
+    return adjust ? `${missing} (unadj. ${pText(raw)})` : `${pText(raw)} (${missing})`;
   }
   if (fmtP(raw) === fmtP(adjusted) && (raw < 0.05) === (adjusted < 0.05)) return pText(adjust ? adjusted : raw);
-  return adjust ? `${pText(adjusted)} (unadjusted ${pText(raw)})` : `${pText(raw)} (autocorrelation-adjusted ${pText(adjusted)})`;
+  return adjust ? `${pText(adjusted)} (unadj. ${pText(raw)})` : `${pText(raw)} (adj. ${pText(adjusted)})`;
 }
 
 // ---------------------------------------------------------------------------
 // Single station
 // ---------------------------------------------------------------------------
 
-/** `rawSig` is what the unadjusted p-values say; an adjusted result can lose Mann-Kendall for a different reason. */
-function sigSentence(sig: Significance, rawSig: Significance): string {
-  switch (sig) {
-    case '**':
-      return 'Significant on both tests (**).';
-    case '*':
-      return 'Mann-Kendall is significant (*); linear t-test is not.';
-    case '†':
-      if (rawSig === '**') {
-        return 'Linear t-test is significant (†); Mann-Kendall is not after autocorrelation adjustment.';
-      }
-      return 'Linear t-test is significant (†), not Mann-Kendall — outliers may drive the fit.';
-    default:
-      return '';
-  }
-}
-
 function totalChange(it: AnyIndexType, slopePerYear: number, years: number, firstYear: number, unit: string | null): string {
   const change = slopePerYear * years;
   const digits = Math.abs(change) >= 10 ? 0 : 1;
   const mag = Math.abs(change).toFixed(digits);
-  const noun = isExtreme(it) ? SUBJECT[it].toLowerCase() : it === 'heavy' ? 'heavy-rain days' : it === 'storm5' ? 'storm events' : null;
+  const noun = it === 'warm_nights' || it === 'cold' ? 'nights'
+    : isExtreme(it) || it === 'heavy' ? 'days' : it === 'storm5' ? 'events' : null;
   if (noun) {
     return change >= 0 ? `+${mag} ${noun}/yr since ${firstYear}` : `${mag} fewer ${noun}/yr since ${firstYear}`;
   }
@@ -341,27 +325,35 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             <strong>
               {Math.abs(slope).toFixed(d)} {perDecadeUnit(unit)}
             </strong>{' '}
-            ({totalChange(it, lin.slope_per_year, last - first, first, unit)}). {sigSentence(sig, stats.significance)}
+            ({totalChange(it, lin.slope_per_year, last - first, first, unit)}).
           </p>
         );
+      }
+      if (sig === '†') {
+        notes.push(stats.significance === '**'
+          ? '† Mann-Kendall loses significance after autocorrelation adjustment.'
+          : '† The tests disagree. Outliers may drive the linear fit.');
       }
       ledger = [
         { term: 'Significance', value: <SigBadge sig={sig} /> },
         { term: 'Linear t-test', value: pPair(lin.p_value, lin.p_value_adjusted, s.adjustAutocorr) },
-        { term: 'Mann-Kendall', value: pPair(mk.p_value, mk.p_value_modified, s.adjustAutocorr) },
-        { term: 'Mann-Kendall τ', value: fmtSigned(mk.tau, 2) },
+        {
+          term: 'Mann-Kendall',
+          value: <>{pPair(mk.p_value, mk.p_value_modified, s.adjustAutocorr)} · <span className="sans-sym">τ</span> {fmtSigned(mk.tau, 2)}</>,
+        },
         { term: 'Sen slope', value: `${fmtSigned(mk.sen_slope_per_decade, autoDigits(mk.sen_slope_per_decade))} ${perDecadeUnit(unit)}` },
         { term: 'Years', value: `n = ${stats.n}` },
-        ...(edited ? [{ term: 'Data', value: 'includes manual edits' }] : []),
       ];
     }
+    if (edited) notes.push('Data includes manual edits.');
     const excluded = r.index.excluded_years.map((e) => e.year);
     if (excluded.length) {
-      const why = it === 'annual_series' ? 'Missing values' : `Excluded years with fewer than 80% valid ${it === 'monthly' ? 'months' : 'days'}`;
-      notes.push(`${why} include ${yearRanges(excluded)}.`);
+      const why = it === 'annual_series' ? 'Missing values' : `Excluded (<80% ${it === 'monthly' ? 'months' : 'days'})`;
+      notes.push(`${why}: ${yearRanges(excluded)}.`);
     }
     if (r.index.cutoff && isExtreme(it)) {
-      notes.push(extremeCutoffNote(variable, r.index.cutoff, r.index.year_start, r.index.year_end));
+      const note = extremeCutoffNote(variable, r.index.cutoff);
+      if (note) notes.push(note);
     }
     if (it === 'monthly') notes.push(...r.index.notes);
     if (it === 'custom') {
@@ -460,8 +452,10 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         </div>
       )}
       <div>
-        {lead}
-        <AutocorrelationToggle />
+        <div className="stat-header">
+          {lead}
+          <AutocorrelationToggle />
+        </div>
         {ledger.length > 0 && <StatLedger entries={ledger} label="Trend statistics" />}
         {notes.length > 0 && <p className="stat-cite">{notes.join(' ')}</p>}
         {gaps.length > 0 && (
@@ -480,7 +474,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       </div>
 
       <details className="plain-details">
-        <summary>About these tests &amp; definitions</summary>
+        <summary>About these tests</summary>
         <div className="details-body">
           <p>
             <strong>Linear t-test</strong> fits a least-squares line and tests whether its slope differs from zero (p &lt; 0.05).
@@ -533,7 +527,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
             dispatch({ type: 'setTab', tab: 'cycles' });
           }}
         >
-          Open in Cycles (detrended)
+          Open in Cycles
         </button>
       </div>
     </>
@@ -730,13 +724,16 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           {loading ? 'Comparing stations…' : 'No results'}
         </div>
       )}
-      <p className="sec-note" style={{ margin: '6px 0 4px' }}>
-        Common period {common[0]}–{common[1]}
-        {isExtreme(it) ? ` · ${extremeCompareNote(it, s)}` : ''}
-        {state.stations.length > members.length ? ` · ${scope.group} files only` : ''}
-        {chart ? ' · Click legend entries to toggle' : ''}
-        {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
-      </p>
+      <div className="stat-header">
+        <p className="sec-note">
+          Common period {common[0]}–{common[1]}
+          {isExtreme(it) ? ` · ${extremeCompareNote(it, s)}` : ''}
+          {state.stations.length > members.length ? ` · ${scope.group} files only` : ''}
+          {chart ? ' · Click legend entries to toggle' : ''}
+          {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
+        </p>
+        <AutocorrelationToggle />
+      </div>
       {gapNotes.length > 0 && (
         <p className="stat-cite gap-note" role="note">
           <strong>Whole months missing</strong> in years that passed the 80% rule: {gapNotes.join('; ')}. Their values may miss that season's events.
@@ -748,7 +745,6 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           {baselineNotes.length === 1 ? 'Its cutoff comes' : 'Their cutoffs come'} from the covered years alone.
         </p>
       )}
-      <AutocorrelationToggle />
       <div className="table-scroll">
         <table className="cmp-table">
           <thead>

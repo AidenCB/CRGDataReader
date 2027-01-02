@@ -27,9 +27,7 @@ describe('fixed temperature-extreme cutoffs', () => {
     expect(extremeFileTag('hot', fixedHot(32.25, '°C'))).toBe('fixed32.25C');
   });
 
-  it('describe the engine cutoff without rounding a fixed value to one decimal', () => {
-    const note = (value: number) => extremeCutoffNote('TMAX', { mode: 'fixed', value, unit: '°F', comparison: '>' }, 1980, 2020);
-    expect(note(90.04)).toBe('Fixed cutoff: TMAX > 90.04°F.');
-    expect(note(90.01)).not.toBe(note(90.04));
+  it('omits a second cutoff when the exact value is already in the fixed input', () => {
+    expect(extremeCutoffNote('TMAX', { mode: 'fixed', value: 90.04, unit: '°F', comparison: '>' })).toBeNull();
   });
 });

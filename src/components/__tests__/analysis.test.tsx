@@ -164,6 +164,8 @@ describe('data quality', () => {
   it('excludes years outside the record and plots tested differences and means, with a raw toggle', async () => {
     show({ tab: 'quality' });
     const table = await screen.findByRole('table', { name: 'Variable coverage' });
+    expect(screen.getByRole('heading', { name: 'Variable coverage' })).toBeTruthy();
+    expect(screen.getByText(/Completeness covers 1999–2002/)).toBeTruthy();
     const rows = within(table).getAllByRole('row');
     expect(rows[1].textContent).toContain('4 of 4None');
     expect(rows[2].textContent).toContain('75.0%2 of 41999–2000None');
@@ -227,25 +229,27 @@ describe('autocorrelation setting', () => {
 
   it('is on by default and switches the summary and citation without recomputing', async () => {
     show({ tab: 'trends' });
-    await screen.findByText(/not after autocorrelation adjustment/);
+    await screen.findByText(/Mann-Kendall loses significance after autocorrelation adjustment/, { selector: '.stat-cite' });
+    const headline = () => screen.getByText(/Hot days at A rose/).textContent;
+    const summary = headline();
+    expect(summary).toBe('Hot days at A rose by 2.0 per decade (+0.8 days/yr since 1998).');
     expect(toggle().checked).toBe(true);
     expect(readings()).toEqual({
       'Significance': '†linear only',
-      'Linear t-test': 'p = 0.02 (unadjusted p = 0.01)',
-      'Mann-Kendall': 'p = 0.09 (unadjusted p = 0.03)',
-      'Mann-Kendall τ': '+0.50',
+      'Linear t-test': 'p = 0.02 (unadj. p = 0.01)',
+      'Mann-Kendall': 'p = 0.09 (unadj. p = 0.03) · τ +0.50',
       'Sen slope': '+1.0 per decade',
       'Years': 'n = 4',
     });
     await screen.findByText(/^Before 2001/);
     const calls = vi.mocked(climate.call).mock.calls.length;
     fireEvent.click(toggle());
-    expect(screen.getByText(/Significant on both tests/)).toBeTruthy();
+    expect(screen.queryByText(/Mann-Kendall loses significance/)).toBeNull();
+    expect(headline()).toBe(summary);
     expect(readings()).toMatchObject({
       'Significance': '**both tests',
-      'Linear t-test': 'p = 0.01 (autocorrelation-adjusted p = 0.02)',
-      'Mann-Kendall': 'p = 0.03 (autocorrelation-adjusted p = 0.09)',
-      'Mann-Kendall τ': '+0.50',
+      'Linear t-test': 'p = 0.01 (adj. p = 0.02)',
+      'Mann-Kendall': 'p = 0.03 (adj. p = 0.09) · τ +0.50',
     });
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
   });
@@ -329,7 +333,7 @@ describe('daily analysis views', () => {
     fireEvent.blur(input);
     expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ index_type: 'hot', threshold: { mode: 'percentile', value: 97 } });
     select('Temperature extreme', 'cold');
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles' }));
     expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'cold', threshold: { mode: 'percentile', value: 5 } });
     expect(screen.getByRole('option', { name: 'Cold Nights (<5th)' })).toBeTruthy();
     select('Index', 'warm_nights');
@@ -341,10 +345,13 @@ describe('daily analysis views', () => {
     const last = () => payloads('api_index_and_trends').at(-1);
     await waitFor(() => expect(last()).toMatchObject({ index_type: 'hot', threshold: { mode: 'percentile', value: 95 } }));
     expect(last()).not.toHaveProperty('threshold.baseline');
+    expect(screen.getByRole('group', { name: 'Threshold mode' })).toBeTruthy();
+    await screen.findByLabelText('Trend statistics');
+    expect(screen.queryByText(/cutoff/i, { selector: '.stat-cite' })).toBeNull();
 
     select('Baseline', 'record');
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: 'record' } }));
-    expect(await screen.findByText(/Cutoff TMAX > 91\.0°F \(95th percentile, full record 1893–2025\)/)).toBeTruthy();
+    expect(await screen.findByText(/Full-record cutoff \(1893–2025\): TMAX > 91\.0°F\./)).toBeTruthy();
 
     select('Baseline', 'custom');
     await waitFor(() => expect(last()).toMatchObject({ threshold: { baseline: [1981, 2010] } }));
@@ -355,7 +362,8 @@ describe('daily analysis views', () => {
     fireEvent.change(first, { target: { value: '1940' } });
     fireEvent.blur(first);
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'percentile', value: 95, baseline: [1940, 2010] } }));
-    expect(await screen.findByText(/Cutoff TMAX > 90\.0°F \(95th percentile, 1940–2010 baseline\)/)).toBeTruthy();
+    await screen.findByText('(90.0°F)');
+    expect(screen.queryByText(/cutoff/i, { selector: '.stat-cite' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Fixed °F' }));
     expect(screen.getByRole('button', { name: 'Fixed °F' }).getAttribute('aria-pressed')).toBe('true');
@@ -365,12 +373,13 @@ describe('daily analysis views', () => {
     fireEvent.change(fixed, { target: { value: '91' } });
     fireEvent.blur(fixed);
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 91, unit: '°F' } }));
-    expect(await screen.findByText(/Fixed cutoff: TMAX > 91°F\./)).toBeTruthy();
+    await screen.findByLabelText('Trend statistics');
+    expect(screen.queryByText(/cutoff/i, { selector: '.stat-cite' })).toBeNull();
 
     // Each extreme keeps its own fixed cutoff, and Cycles and Compare All send the same definition.
     select('Temperature extreme', 'cold_days');
     await waitFor(() => expect(last()).toMatchObject({ index_type: 'cold_days', threshold: { mode: 'fixed', value: 32, unit: '°F' } }));
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles' }));
     expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'cold_days', threshold: { mode: 'fixed', value: 32 } });
     expect(screen.getByRole('option', { name: 'Cold Days (<32°F)' })).toBeTruthy();
     fireEvent.click(screen.getByText('Compare All'));
@@ -397,7 +406,7 @@ describe('daily analysis views', () => {
 
   it('says nothing about baseline coverage when the record covers it', async () => {
     show({ tab: 'trends', extremes: { ...INITIAL_STATE.settings.extremes, baseline: 'custom' } });
-    await screen.findByText(/Cutoff TMAX > 90\.0°F \(95th percentile, 1981–2010 baseline\)/);
+    await screen.findByText('(90.0°F)');
     expect(screen.queryByText(/Baseline only partly covered/)).toBeNull();
   });
 
@@ -405,8 +414,12 @@ describe('daily analysis views', () => {
     show({ tab: 'trends' });
     const note = await screen.findByText(/Whole months missing/, { selector: 'strong' });
     expect(note.closest('p')!.textContent).toContain('a year that passed the 80% rule: 2001 (Jan–Feb)');
+    const disclosure = screen.getByText('ANCLIM (.txt)');
+    expect(disclosure.closest('details')?.open).toBe(false);
+    fireEvent.click(disclosure);
+    expect(disclosure.closest('details')?.open).toBe(true);
     const exportAnclim = () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Export ANCLIM (.txt)' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download ANCLIM (.txt)' }));
       return vi.mocked(downloadText).mock.calls.at(-1)!;
     };
     const [name, text] = exportAnclim();
@@ -420,8 +433,9 @@ describe('daily analysis views', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Fixed °F' }));
     await waitFor(() => expect(exportAnclim()[0]).toBe('A_hot_fixed90F_1980-2020_anclim.txt'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles (detrended)' }));
-    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Export ANCLIM (.txt)' }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Cycles' }));
+    fireEvent.click(screen.getByText('ANCLIM (.txt)'));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Download ANCLIM (.txt)' }).disabled).toBe(false));
     const [cyclesName, cyclesText] = exportAnclim();
     expect(cyclesName).toBe('A_hot_fixed90F_residuals_1980-2020_anclim.txt');
     expect(cyclesText).toBe('1998 10\n1999 9\n2001 6\n2002 5\n');
@@ -478,7 +492,7 @@ describe('daily analysis views', () => {
     fireEvent.blur(threshold);
     const spec = { column: 'Range', aggregation: 'max_consecutive_below', season: 'DJF', threshold: { mode: 'percentile', value: 7 } };
     await waitFor(() => expect(payloads('api_index_and_trends').at(-1)).toMatchObject({ index_type: 'custom', custom_index: spec }));
-    fireEvent.click(screen.getByText('Open in Cycles (detrended)'));
+    fireEvent.click(screen.getByText('Open in Cycles'));
     expect(payloads('api_cycles').at(-1)).toMatchObject({ index_type: 'custom', custom_index: spec });
     fireEvent.click(screen.getByText('Compare All'));
     await waitFor(() => expect(payloads('api_cycles').at(-1)).toMatchObject({ custom_index: spec, year_start: 1990, year_end: 2015 }));

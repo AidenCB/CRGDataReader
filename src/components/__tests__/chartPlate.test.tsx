@@ -232,7 +232,7 @@ describe('Trends and Cycles visual styling integration', () => {
     });
 
     // Companion Residuals plate adds a second Download PNG without a duplicate Chart style button.
-    fireEvent.click(layers.getByRole('checkbox', { name: 'Residuals panel' }));
+    fireEvent.click(layers.getByRole('checkbox', { name: 'Residuals' }));
     expect(screen.getAllByRole('button', { name: /Chart style/ })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Download PNG' })).toHaveLength(2);
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(engineCalls);
@@ -275,7 +275,8 @@ describe('Trends and Cycles visual styling integration', () => {
 
     const footer = document.querySelector('.action-footer')!;
     expect(within(footer as HTMLElement).getByRole('button', { name: 'Export series (.txt)' })).toBeTruthy();
-    expect(within(footer as HTMLElement).getByRole('button', { name: 'Export ANCLIM (.txt)' })).toBeTruthy();
+    fireEvent.click(within(footer as HTMLElement).getByText('ANCLIM (.txt)'));
+    expect(within(footer as HTMLElement).getByRole('button', { name: 'Download ANCLIM (.txt)' })).toBeTruthy();
   });
 
   it('returns Compare All Annual to its adaptive width when Med is chosen', async () => {

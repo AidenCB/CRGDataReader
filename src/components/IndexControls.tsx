@@ -69,23 +69,22 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
           onChange={(ev) => dispatch({ type: 'settings', patch: { index: ev.target.value as ExtremeType } })}>
           {EXTREME_ORDER.map((t) => <option key={t} value={t} disabled={!hasVariable(columns, t)}>{EXTREMES[t].label}</option>)}
         </select>
-        <span className="thresh-label" id="extreme-mode-label">Threshold</span>
-        <span className="seg-filter" role="group" aria-labelledby="extreme-mode-label">
+        <span className="seg-filter" role="group" aria-label="Threshold mode">
           <button type="button" aria-pressed={e.mode === 'percentile'} onClick={() => setE({ mode: 'percentile' })}>Percentile</button>
           <button type="button" aria-pressed={e.mode === 'fixed'} onClick={() => setE({ mode: 'fixed' })}>Fixed {unit}</button>
         </span>
-        <span>{variable} {comparison}</span>
-        {e.mode === 'fixed' ? (
-          <span className="percentile-input">
-            <NumberCommit
-              key={`${it}-fixed-${s.units}`}
-              label={`${label} cutoff in ${unit}`}
-              value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 6))}
-              onCommit={(v) => setE({ fixed: { ...e.fixed, [it]: { value: v, unit } } })}
-            />{unit}
-          </span>
-        ) : (
-          <>
+        <span className="thresh-inline">
+          <span>{variable} {comparison}</span>
+          {e.mode === 'fixed' ? (
+            <span className="percentile-input">
+              <NumberCommit
+                key={`${it}-fixed-${s.units}`}
+                label={`${label} cutoff in ${unit}`}
+                value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 6))}
+                onCommit={(v) => setE({ fixed: { ...e.fixed, [it]: { value: v, unit } } })}
+              />{unit}
+            </span>
+          ) : (
             <span className="percentile-input">
               <NumberCommit
                 key={it}
@@ -96,25 +95,27 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
                 onCommit={(v) => setT({ [it]: v })}
               />{ordinalSuffix(s.thresholds[it])}
             </span>
-            percentile {cutoff && <span className="muted">({cutoff})</span>}
-            <span className="thresh-inline baseline-field">
-              <label className="thresh-label" htmlFor="extreme-baseline">Baseline</label>
-              <select id="extreme-baseline" value={e.baseline} onChange={(ev) => setE({ baseline: ev.target.value as ExtremeSettings['baseline'] })}>
-                <option value="active">Analysis years</option>
-                <option value="record">Full record</option>
-                <option value="custom">Custom years</option>
-              </select>
-              {e.baseline === 'custom' && (
-                <span className="year-pair">
-                  <NumberCommit key="baseline-start" integer label="Baseline first year" value={years.start} min={1700} max={years.end}
-                    onCommit={(v) => setE({ baselineYears: { ...years, start: v } })} />
-                  {EN_DASH}
-                  <NumberCommit key="baseline-end" integer label="Baseline last year" value={years.end} min={years.start} max={2100}
-                    onCommit={(v) => setE({ baselineYears: { ...years, end: v } })} />
-                </span>
-              )}
-            </span>
-          </>
+          )}
+          {e.mode === 'percentile' && cutoff && <span className="muted">({cutoff})</span>}
+        </span>
+        {e.mode === 'percentile' && (
+          <span className="thresh-inline baseline-field">
+            <label className="thresh-label" htmlFor="extreme-baseline">Baseline</label>
+            <select id="extreme-baseline" value={e.baseline} onChange={(ev) => setE({ baseline: ev.target.value as ExtremeSettings['baseline'] })}>
+              <option value="active">Analysis years</option>
+              <option value="record">Full record</option>
+              <option value="custom">Custom years</option>
+            </select>
+            {e.baseline === 'custom' && (
+              <span className="year-pair">
+                <NumberCommit key="baseline-start" integer label="Baseline first year" value={years.start} min={1700} max={years.end}
+                  onCommit={(v) => setE({ baselineYears: { ...years, start: v } })} />
+                {EN_DASH}
+                <NumberCommit key="baseline-end" integer label="Baseline last year" value={years.end} min={years.start} max={2100}
+                  onCommit={(v) => setE({ baselineYears: { ...years, end: v } })} />
+              </span>
+            )}
+          </span>
         )}
       </span>
     );
@@ -124,7 +125,7 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
     const shown = Number(thresholdDisplay(s.thresholds[it], s.units).toFixed(3));
     return (
       <span className="thresh-inline">
-        <span className="thresh-label">Threshold</span> {it === 'storm5' ? '5-day PRCP total >' : 'Daily PRCP >'}
+        {it === 'storm5' ? '5-day PRCP total >' : 'Daily PRCP >'}
         <NumberCommit
           key={it}
           label={`${it === 'heavy' ? 'Heavy rain' : 'Storm'} threshold in ${u}`}
@@ -171,24 +172,27 @@ export function SeriesControls({ group, column, season = true }: { group: 'month
   );
 }
 
-/** "Export ANCLIM (.txt)" with its missing-year choice, which Trends and Cycles share. */
+/** Trends and Cycles share the missing-year choice. */
 export function AnclimExport({ disabled, onExport }: {
   disabled: boolean; onExport: (fillMissing: boolean) => void;
 }) {
   const { state, dispatch } = useStore();
   const fill = state.settings.anclimMissing;
   return (
-    <span className="anclim-export">
-      <button type="button" className="btn-outline" disabled={disabled} onClick={() => onExport(fill)}
-        title="Headerless Year Value lines for ANCLIM">
-        Export ANCLIM (.txt)
-      </button>
-      <label className="thresh-inline">
-        <input type="checkbox" checked={fill}
-          onChange={(e) => dispatch({ type: 'settings', patch: { anclimMissing: e.target.checked } })} />
-        Missing years as −999.9
-      </label>
-    </span>
+    <details className="anclim-disclosure">
+      <summary className="btn-quiet">ANCLIM (.txt)</summary>
+      <div className="anclim-export">
+        <button type="button" className="btn-outline" disabled={disabled} onClick={() => onExport(fill)}
+          title="Headerless Year Value lines for ANCLIM">
+          Download ANCLIM (.txt)
+        </button>
+        <label className="thresh-inline">
+          <input type="checkbox" checked={fill}
+            onChange={(e) => dispatch({ type: 'settings', patch: { anclimMissing: e.target.checked } })} />
+          Missing years as −999.9
+        </label>
+      </div>
+    </details>
   );
 }
 

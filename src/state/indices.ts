@@ -1,4 +1,4 @@
-import { EN_DASH, EXTREMES, fmtNum, INDEX_VARIABLE, isExtreme, MM_PER_INCH, ordinal, precipUnit, tempUnit, tidy } from '../lib/format';
+import { EN_DASH, EXTREMES, fmtNum, INDEX_VARIABLE, isExtreme, MM_PER_INCH, ordinal, precipUnit, tempUnit, tidy, yearSpan } from '../lib/format';
 import type { AnyIndexType, CustomAggregation, ExtremeType, IndexCutoff, IndexType, UnitSystem } from '../types';
 import { isNumericType, valueColumnName, type SheetColumn } from './sheet';
 import { stationGroup, type AppState, type CustomIndexSettings, type Scope, type Settings, type StationMeta } from './store';
@@ -65,16 +65,10 @@ export function extremeCutoffShort(it: ExtremeType, s: Settings): string {
   return `${comparison}${ordinal(s.thresholds[it])}${base}`;
 }
 
-/** A concise note on where a temperature-extreme cutoff came from, from the engine's result. */
-export function extremeCutoffNote(variable: string, cutoff: IndexCutoff, yearStart: number, yearEnd: number): string {
-  const value = cutoff.mode === 'fixed' && typeof cutoff.value === 'number' ? tidy(cutoff.value, 4) : fmtNum(cutoff.value, 1);
-  const level = `${variable} ${cutoff.comparison ?? ''} ${value}${cutoff.unit ?? ''}`;
-  if (cutoff.mode === 'fixed') return `Fixed cutoff: ${level}.`;
-  const pct = `${ordinal(cutoff.percentile ?? 0)} percentile`;
-  const [b0, b1] = cutoff.baseline ?? [yearStart, yearEnd];
-  if (cutoff.baseline_kind === 'record') return `Cutoff ${level} (${pct}, full record ${b0}${EN_DASH}${b1}).`;
-  if (cutoff.baseline_kind === 'years') return `Cutoff ${level} (${pct}, ${b0}${EN_DASH}${b1} baseline).`;
-  return `Cutoff ${level} (${pct}, valid years in ${b0}${EN_DASH}${b1}).`;
+/** Only a full-record baseline has dates that aren't already in the controls. */
+export function extremeCutoffNote(variable: string, cutoff: IndexCutoff): string | null {
+  if (cutoff.baseline_kind !== 'record' || !cutoff.baseline) return null;
+  return `Full-record cutoff (${yearSpan(cutoff.baseline)}): ${variable} ${cutoff.comparison ?? ''} ${fmtNum(cutoff.value, 1)}${cutoff.unit ?? ''}.`;
 }
 
 /** How Compare All's stations got their cutoffs. */
