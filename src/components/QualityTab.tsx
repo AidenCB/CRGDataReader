@@ -177,7 +177,9 @@ function HomogeneityChart({ station, series, hom, yearStart, yearEnd, stale }: {
   const selector = relative ? (
     <div className="seg-filter" role="group" aria-label="Homogeneity chart series">
       <button type="button" aria-pressed={difference} onClick={() => setShowRaw(false)}>Tested difference</button>
-      <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>Raw station</button>
+      <button type="button" aria-pressed={showRaw} title="Raw annual values (tests use the difference)" onClick={() => setShowRaw(true)}>
+        Raw station
+      </button>
     </div>
   ) : null;
   return (

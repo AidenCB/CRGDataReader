@@ -180,7 +180,7 @@ export function AnclimExport({ disabled, onExport }: {
   const fill = state.settings.anclimMissing;
   return (
     <details className="anclim-disclosure">
-      <summary className="btn-quiet">ANCLIM (.txt)</summary>
+      <summary className="btn-quiet">ANCLIM (.txt) <span aria-hidden="true" /></summary>
       <div className="anclim-export">
         <button type="button" className="btn-outline" disabled={disabled} onClick={() => onExport(fill)}
           title="Headerless Year Value lines for ANCLIM">

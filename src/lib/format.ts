@@ -154,7 +154,7 @@ export const INDEX_VARIABLE: Record<BuiltInIndex, 'TMAX' | 'TMIN' | 'PRCP'> = {
 };
 
 /**
- * "partial 1940 excluded" for each first or last year the engine left out,
+ * "Partial 1940 excluded" for each first or last year the engine left out,
  * naming the variables when others kept that year.
  */
 export function partialYearNotes(coverage: Coverage | null | undefined): string[] {
@@ -169,7 +169,7 @@ export function partialYearNotes(coverage: Coverage | null | undefined): string[
   }
   return [...byYear]
     .sort(([a], [b]) => a - b)
-    .map(([y, vs]) => `partial ${y} excluded${vs.length < vars.length ? ` for ${vs.join(', ')}` : ''}`);
+    .map(([y, vs]) => `Partial ${y} excluded${vs.length < vars.length ? ` for ${vs.join(', ')}` : ''}`);
 }
 
 export const SIG_TEXT: Record<Significance, string> = {

@@ -254,6 +254,21 @@ describe('autocorrelation setting', () => {
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
   });
 
+  it('explains disagreement when only the unadjusted linear test is significant', async () => {
+    vi.mocked(climate.call).mockImplementation((fn, payload, scope = '') => {
+      const result = fixture(fn, payload as Record<string, unknown>);
+      if (result.trends) {
+        result.trends.stats.significance = '†';
+        result.trends.stats.mann_kendall.p_value = 0.08;
+      }
+      return { scope, id: 99, promise: Promise.resolve(result) };
+    });
+    show({ tab: 'trends', adjustAutocorr: false });
+    await screen.findByText(/The tests disagree\. Outliers may drive the linear fit\./, { selector: '.stat-cite' });
+    expect(toggle().checked).toBe(false);
+    expect(readings().Significance).toBe('†linear only');
+  });
+
   it('switches Compare All table and CSV order without recomputing', async () => {
     show({ tab: 'trends', selected: 'all' });
     const row = (await screen.findAllByText('No shift detected'))[0].closest('tr')!;

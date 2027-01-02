@@ -692,7 +692,7 @@ body.is-resizing-sidebar .ws-canvas { pointer-events: none; }
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.sans-sym { font-family: var(--font-sans); }
+.sans-sym { font-family: var(--font-sans); font-weight: 600; }
 .sig-badge {
   display: inline-block;
   min-width: 2.2em;
@@ -786,6 +786,7 @@ table.coverage-table th[scope="row"] { font-size: inherit; color: var(--ink); bo
 table.coverage-table tr:last-child th[scope="row"] { border-bottom: none; }
 table.coverage-table .num { white-space: nowrap; }
 table.coverage-table :is(td, th):last-child { width: 43%; padding-left: 24px; }
+table.coverage-table :is(td, th):nth-child(4) { padding-left: 28px; }
 
 /* ---------- Trends ---------- */
 .index-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line-subtle); margin-bottom: 14px; flex-wrap: wrap; }
@@ -829,7 +830,10 @@ table.coverage-table :is(td, th):last-child { width: 43%; padding-left: 24px; }
 .year-pair { display: inline-flex; align-items: center; gap: 4px; }
 .thresh-inline .year-pair input[type="number"] { width: 64px; }
 .gap-note { border-left: 3px solid var(--warning-line); padding-left: 9px; }
-.anclim-disclosure > summary { width: fit-content; }
+.anclim-disclosure > summary { width: fit-content; list-style: none; }
+.anclim-disclosure > summary::-webkit-details-marker { display: none; }
+.anclim-disclosure summary span::after { content: "▾"; }
+.anclim-disclosure[open] summary span::after { content: "▴"; }
 .anclim-export { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
 .custom-builder { background: var(--surface-subtle); border: 1px solid var(--line-subtle); border-left: 2px solid var(--accent); padding: 10px 12px; margin-bottom: 12px; }
 .index-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; margin-bottom: 6px; }
