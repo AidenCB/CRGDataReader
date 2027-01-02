@@ -4,10 +4,11 @@ import { expect, test, type Page } from '@playwright/test';
 async function openSamples(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Load sample stations' }).click();
-  const open = page.getByRole('button', { name: 'Open Workspace' });
-  await expect(open).toBeEnabled({ timeout: 90_000 });
-  await open.click();
+  await expect(page.getByRole('tab', { name: 'Climate Trends' })).toHaveAttribute('aria-selected', 'true', { timeout: 90_000 });
 }
+
+/** Leave Compare All for one station, on a screen wide enough for the sidebar. */
+const pickStation = (page: Page, name: string) => page.locator('#scope-sidebar').getByRole('button', { name }).click();
 
 const sidebarWidth = (page: Page) => page.locator('#scope-sidebar').evaluate((el) => Math.round(el.getBoundingClientRect().width));
 
@@ -16,6 +17,7 @@ test('desktop: chart above the fold, resizable station panel, charts and grid fo
   page.on('pageerror', (err) => pageErrors.push(err.message));
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSamples(page);
+  await pickStation(page, 'Philadelphia');
 
   // Trends at 1280×800: the chart starts high on the page and the readings sit below it.
   await page.getByRole('tab', { name: 'Climate Trends' }).click();
@@ -150,7 +152,7 @@ test('PNG export draws the chart in IBM Plex', async ({ page }, info) => {
   });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSamples(page);
-  await page.getByRole('tab', { name: 'Climate Trends' }).click();
+  await pickStation(page, 'Philadelphia');
   await expect(page.locator('#panel-trends .js-plotly-plot .main-svg').first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 
@@ -227,6 +229,7 @@ const tabInStrip = (page: Page, name: string) =>
 test('tabs: the chosen tab stays in view when the window narrows to a phone', async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSamples(page);
+  await pickStation(page, 'Philadelphia');
   await page.getByRole('tab', { name: 'Cycles' }).click();
   await expect(page.getByRole('tab', { name: 'Cycles' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#panel-cycles .js-plotly-plot .main-svg').first()).toBeVisible();
@@ -239,7 +242,22 @@ test('tabs: the chosen tab stays in view when the window narrows to a phone', as
   // Everything fits on a desktop, so neither edge fades.
   expect(await tabInStrip(page, 'Cycles')).toEqual({ inside: true, clipped: 'none' });
 
-  await page.setViewportSize({ width: 390, height: 844 });
+  // All four tabs fit on common phones, each a full-height touch target.
+  for (const width of [430, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const name of ['Data & Quality', 'Spreadsheet', 'Climate Trends', 'Cycles']) {
+      await expect.poll(() => tabInStrip(page, name)).toEqual({ inside: true, clipped: 'none' });
+      expect((await page.getByRole('tab', { name }).boundingBox())!.height).toBe(44);
+    }
+    const importBox = (await page.getByRole('button', { name: 'Import' }).boundingBox())!;
+    expect(importBox.height).toBe(44);
+    expect(importBox.x + importBox.width).toBeLessThanOrEqual(width);
+    // The chart follows the window a moment later.
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+
+  // The narrowest phones still scroll the strip.
+  await page.setViewportSize({ width: 320, height: 844 });
   await expect.poll(() => tabInStrip(page, 'Cycles')).toEqual({ inside: true, clipped: 'start' });
   await page.locator('.ws-topbar').screenshot({ path: info.outputPath('mobile-tabs-cycles.png') });
 
@@ -249,7 +267,7 @@ test('tabs: the chosen tab stays in view when the window narrows to a phone', as
   await page.locator('.ws-topbar').screenshot({ path: info.outputPath('mobile-tabs-quality.png') });
 });
 
-test('mobile: one scope line, scrolling tabs and no sideways overflow', async ({ page }, info) => {
+test('mobile: one scope line, every tab and no sideways overflow', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSamples(page);
   const strip = page.locator('details.scope-strip-m');
@@ -257,6 +275,10 @@ test('mobile: one scope line, scrolling tabs and no sideways overflow', async ({
   await expect(strip).not.toHaveAttribute('open', '');
   await expect(page.getByRole('separator', { name: 'Resize station panel' })).toHaveCount(0);
   await expect(page.locator('#scope-sidebar')).toHaveCount(0);
+  await strip.locator('summary').click();
+  await strip.getByRole('button', { name: 'Philadelphia' }).click();
+  await strip.locator('summary').click();
+  await expect(strip).not.toHaveAttribute('open', '');
   const topbar = (await page.locator('.ws-topbar').boundingBox())!;
   expect(topbar.height).toBe(44);
   const importBox = (await page.getByRole('button', { name: 'Import' }).boundingBox())!;

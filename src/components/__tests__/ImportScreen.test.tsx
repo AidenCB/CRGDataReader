@@ -2,15 +2,17 @@ import { useReducer } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ImportScreen } from '../ImportScreen';
-import { INITIAL_STATE, reducer, StoreProvider } from '../../state/store';
-import { adoptParsed, discardPreview, parseText } from '../../state/stations';
+import { INITIAL_STATE, reducer, StoreProvider, type AppState } from '../../state/store';
+import { adoptParsed, discardPreview, metaFromPy, parseText } from '../../state/stations';
 import { readWorkbook } from '../../lib/workbook';
 import { loadSampleFiles } from '../../state/sampleData';
+import type { PyStation } from '../../types';
 import { climate } from '../../worker/climateClient';
 
 vi.mock('../../lib/workbook', async (load) => ({ ...await load<typeof import('../../lib/workbook')>(), readWorkbook: vi.fn() }));
 vi.mock('../../state/sampleData', () => ({ loadSampleFiles: vi.fn() }));
-vi.mock('../../state/stations', () => ({
+vi.mock('../../state/stations', async (load) => ({
+  metaFromPy: (await load<typeof import('../../state/stations')>()).metaFromPy,
   parseText: vi.fn(async (_text: string, filename: string) => ({ filename, stations: [], warnings: [] })),
   adoptParsed: vi.fn(async () => ({ stations: [], sheets: {} })),
   commitPreview: vi.fn(async () => undefined),
@@ -26,8 +28,11 @@ const NEWARK = [
   { name: '>91 ANCLIM', csv: '1893,9\n1894,12\n' },
 ];
 
+let current: AppState;
+
 function Screen() {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  current = state;
   return <StoreProvider state={state} dispatch={dispatch}><ImportScreen /></StoreProvider>;
 }
 
@@ -161,6 +166,42 @@ describe('loading the sample stations', () => {
     fireEvent.click(button());
     await waitFor(() => expect(parsedNames()).toEqual(['Newark.csv']));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('after the sample stations load', () => {
+  const station = (id: string) => metaFromPy({ id, name: id, kind: 'noaa_daily', dateRange: null } as PyStation, id, `${id}.csv`);
+
+  it('opens Climate Trends with every station compared', async () => {
+    vi.mocked(loadSampleFiles).mockResolvedValue([{ fileName: 'samples.csv', text: daily }]);
+    vi.mocked(adoptParsed).mockResolvedValueOnce({ stations: [station('a'), station('b')], sheets: {} });
+    render(<Screen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Load sample stations' }));
+    await waitFor(() => expect(current.screen).toBe('workspace'));
+    expect(current.settings).toMatchObject({ tab: 'trends', selected: 'all' });
+    expect(screen.queryByRole('button', { name: 'Load sample stations' })).toBeNull();
+  });
+
+  it('stays on the import screen when a sample cannot be read', async () => {
+    vi.mocked(loadSampleFiles).mockResolvedValue([{ fileName: 'a.csv', text: daily }, { fileName: 'b.csv', text: daily }]);
+    vi.mocked(parseText).mockRejectedValueOnce(new Error('bad file'));
+    vi.mocked(adoptParsed).mockResolvedValueOnce({ stations: [station('b')], sheets: {} });
+    render(<Screen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Load sample stations' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not read a.csv: bad file');
+    expect(current.screen).toBe('import');
+    expect(current.settings.tab).toBe('quality');
+  });
+
+  it('keeps uploaded files on the import screen, with Data & Quality first', async () => {
+    vi.mocked(adoptParsed).mockResolvedValueOnce({ stations: [station('a'), station('b')], sheets: {} });
+    render(<Screen />);
+    drop(new File([daily], 'Lodi.csv'));
+    await waitFor(() => expect(current.stations).toHaveLength(2));
+    expect(current.screen).toBe('import');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Workspace' }));
+    expect(current.screen).toBe('workspace');
+    expect(current.settings.tab).toBe('quality');
   });
 });
 

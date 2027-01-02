@@ -14,13 +14,20 @@ test('end-to-end workbench flow: Import -> Quality -> Spreadsheet -> Trends -> C
   const openBtn = page.getByRole('button', { name: 'Open Workspace' });
   await expect(openBtn).toBeDisabled();
 
-  // Load the built-in Tri-State sample stations (boots Pyodide + parses via crg_climate).
+  // One click loads the Tri-State sample stations (boots Pyodide + parses via crg_climate)
+  // and opens Climate Trends with all of them compared.
   await page.getByRole('button', { name: 'Load sample stations' }).click();
-  await expect(openBtn).toBeEnabled({ timeout: 90_000 });
+  await expect(page.getByRole('tab', { name: 'Climate Trends' })).toHaveAttribute('aria-selected', 'true', { timeout: 90_000 });
+  await expect(page.getByRole('button', { name: /^Compare All/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#panel-trends .js-plotly-plot .main-svg').first()).toBeVisible();
+
+  // Back on the import screen the stations are listed, and the samples cannot be added twice.
+  await page.getByRole('button', { name: 'Import' }).click();
   await expect(page.getByText('Loaded stations (3)')).toBeVisible();
   for (const name of ['Philadelphia', 'LaGuardia', 'Newark']) {
     await expect(page.locator('.station-row', { hasText: name })).toContainText('daily · 1940–2026');
   }
+  await expect(page.getByRole('button', { name: 'Load sample stations' })).toHaveCount(0);
   await openBtn.click();
 
   // The station list includes partial 2026, but the workspace starts with full calendar years.
@@ -28,6 +35,8 @@ test('end-to-end workbench flow: Import -> Quality -> Spreadsheet -> Trends -> C
   await expect(page.getByLabel('End year', { exact: true })).toHaveValue('2025');
 
   // 1. Data & Quality tab renders station coverage & homogeneity plot.
+  await page.locator('#scope-sidebar').getByRole('button', { name: 'Philadelphia' }).click();
+  await page.getByRole('tab', { name: 'Data & Quality' }).click();
   await expect(page.getByRole('tab', { name: 'Data & Quality' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#panel-quality .js-plotly-plot').first()).toBeVisible();
 

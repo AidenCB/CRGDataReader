@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type Keyboard
 import { defaultSheetChoice, describeSheet, readWorkbook, type SheetSummary } from '../lib/workbook';
 import { loadSampleFiles } from '../state/sampleData';
 import { adoptParsed, commitPreview, discardPreview, parseText, type ImportOptions, type ParsedFile } from '../state/stations';
-import { stationMetaText, useStore } from '../state/store';
+import { openTrendsComparison, stationMetaText, useStore } from '../state/store';
 import type { ParseResult, PyStation } from '../types';
 import { climate } from '../worker/climateClient';
 import { EngineNotice } from './EngineNotice';
@@ -107,7 +107,13 @@ function chosenSources(choice: SheetChoice): SourceText[] {
   ];
 }
 
-export function ImportScreen() {
+interface ImportScreenProps {
+  /** Import the sample stations without waiting for a click (the ?demo=1 link). */
+  loadDemo?: boolean;
+  onDemoStarted?: () => void;
+}
+
+export function ImportScreen({ loadDemo = false, onDemoStarted }: ImportScreenProps) {
   const { state, dispatch } = useStore();
   const stations = state.stations;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -329,13 +335,25 @@ export function ImportScreen() {
         files.map((f) => ({ name: f.fileName, text: f.text })),
         { format_mode: 'auto', delimiter: 'auto', date_order: 'mdy' },
       );
-      setErrors([...errs, ...(await adopt(parsed))]);
+      const failures = [...errs, ...(await adopt(parsed))];
+      setErrors(failures);
+      if (!failures.length) openTrendsComparison(dispatch);
     } catch (e) {
       setErrors([e instanceof Error ? e.message : String(e)]);
     } finally {
       setWorking(null);
     }
   };
+
+  // The ref keeps a repeated effect (StrictMode) from importing the samples twice.
+  const demoStarted = useRef(false);
+  useEffect(() => {
+    if (!loadDemo || demoStarted.current) return;
+    demoStarted.current = true;
+    onDemoStarted?.();
+    void loadSamples();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadDemo]);
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -396,9 +414,16 @@ export function ImportScreen() {
             <div className="uploader-title">Open station files</div>
             <div className="uploader-sub">Drop files here or browse. Accepts NOAA climate CSVs (GHCN-Daily, GSOM, GSOY, Local Climatological Data, GHCNm v4), Excel workbooks, annual series, and generic tables.</div>
           </div>
-          <button type="button" className="btn-maroon" onClick={() => fileInput.current?.click()} disabled={!!working}>
-            Browse files
-          </button>
+          <div className="uploader-actions">
+            <button type="button" className="btn-maroon" onClick={() => fileInput.current?.click()} disabled={!!working}>
+              Browse files
+            </button>
+            {stations.length === 0 && (
+              <button type="button" className="btn-outline" onClick={() => void loadSamples()} disabled={!!working}>
+                Load sample stations
+              </button>
+            )}
+          </div>
           <input
             ref={fileInput}
             type="file"
@@ -473,12 +498,7 @@ export function ImportScreen() {
           </button>
         </div>
         {stations.length === 0 ? (
-          <div className="station-empty">
-            No stations loaded.{' '}
-            <button type="button" className="link-btn" onClick={() => void loadSamples()} disabled={!!working}>
-              Load sample stations
-            </button>
-          </div>
+          <div className="station-empty">No stations loaded.</div>
         ) : (
           stations.map((s) => (
             <div className="station-row" key={s.id}>

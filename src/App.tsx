@@ -12,7 +12,7 @@ import { seriesColumn } from './state/indices';
 import type { SheetDoc, SheetSnapshot } from './state/sheet';
 import { syncStation } from './state/stations';
 import { deleteStation, loadSession, saveSettings, saveStation } from './state/storage';
-import { INITIAL_STATE, nextRevision, reducer, StoreProvider, useScope, useStore, type Action, type AppState, type StationMeta } from './state/store';
+import { INITIAL_STATE, nextRevision, openTrendsComparison, reducer, StoreProvider, useScope, useStore, type Action, type AppState, type StationMeta } from './state/store';
 import { climate } from './worker/climateClient';
 
 const SYNC_DEBOUNCE_MS = 600;
@@ -223,6 +223,7 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
   const restoredRef = useRef(false);
   const readyRef = useRef(false);
+  const [loadDemo, setLoadDemo] = useState(false);
   const sync = useEngineSync(state, dispatch);
   const saved = useAutosave(state, readyRef.current);
 
@@ -250,6 +251,11 @@ export default function App() {
         } else if (session.settings) {
           dispatch({ type: 'restore', stations: [], sheets: {}, settings: session.settings });
         }
+        // ?demo=1 opens the sample stations, or the saved ones when the page is reloaded.
+        if (new URLSearchParams(window.location.search).get('demo') === '1') {
+          if (session.stations.length) openTrendsComparison(dispatch);
+          else setLoadDemo(true);
+        }
       })
       .finally(() => {
         readyRef.current = true;
@@ -260,7 +266,7 @@ export default function App() {
 
   return (
     <StoreProvider state={state} dispatch={dispatch}>
-      <div className="app">{state.screen === 'import' || !state.stations.length ? <ImportScreen /> : <Workspace failedSyncs={sync.failed} onRetrySync={sync.retry} />}</div>
+      <div className="app">{state.screen === 'import' || !state.stations.length ? <ImportScreen loadDemo={loadDemo} onDemoStarted={() => setLoadDemo(false)} /> : <Workspace failedSyncs={sync.failed} onRetrySync={sync.retry} />}</div>
     </StoreProvider>
   );
 }

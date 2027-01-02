@@ -2,9 +2,9 @@
 
 Climate station data reader and analysis app by Aiden Cabrera for the Ramapo Climate Research Group.
 
-**Live app:** <https://aidencb.github.io/CRGDataReader/>
+**Live demo:** <https://aidencb.github.io/CRGDataReader/?demo=1> opens Climate Trends with three sample stations. To start from the upload screen, use <https://aidencb.github.io/CRGDataReader/>.
 
-Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. To try it without uploading files, choose **Load sample stations**: real NOAA GHCN-Daily records for Philadelphia, LaGuardia and Newark airports ([details](#sample-stations)).
+Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. The demo link and the **Load sample stations** button both use real NOAA GHCN-Daily records for Philadelphia, LaGuardia and Newark airports ([details](#sample-stations)).
 
 <p>
   <img src="docs/screenshots/trends-workspace.png" alt="Climate Trends tab for LaGuardia, 1940–2026, headed 'LaGuardia gained 1.1 hot days per decade'. The chart shows annual days above 89.0°F with a rising linear trend and a 9-year Gaussian smooth. Below it, a row of test results reads 'Both tests (p &lt; 0.05)' in green. The station list flags a possible shift at Newark." width="1440" height="900" />

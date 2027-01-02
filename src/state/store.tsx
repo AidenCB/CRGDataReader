@@ -303,6 +303,13 @@ export function reducer(state: AppState, a: Action): AppState {
   }
 }
 
+/** Enter the workspace on Climate Trends with every station compared. */
+export function openTrendsComparison(dispatch: Dispatch<Action>): void {
+  dispatch({ type: 'setTab', tab: 'trends' });
+  dispatch({ type: 'select', id: 'all' });
+  dispatch({ type: 'screen', screen: 'workspace' });
+}
+
 // ---------------------------------------------------------------------------
 // Context
 // ---------------------------------------------------------------------------

@@ -53,7 +53,7 @@ Dense controls use a 13px base. Explanatory prose (`.details-body`, `.stat-lead`
 
 ```text
 Desktop (1280)                                   Mobile (390)
-┌──────────────────────── 44px maroon header ─┐  ┌─ 44px header: tabs scroll · Import ─┐
+┌──────────────────────── 44px maroon header ─┐  ┌─ 44px header: four tabs · Import ───┐
 │ DataReader Web  tabs…                Import │  ├─ Scope ▸ station · years · units ───┤
 ├──────────┬┬─────────────────────────────────┤  │   (opens in place, closed at start) │
 │ Stations ││ engine/sync alerts              │  ├─────────────────────────────────────┤
@@ -104,7 +104,8 @@ Desktop (1280)                                   Mobile (390)
 | Popover closes on grid resize, selection kept | `src/components/__tests__/spreadsheet.test.tsx` |
 | Chart colours and fonts | `src/lib/__tests__/chartTheme.test.ts` |
 | Chart style store (50% overlaid / 100% solo Annual, persistence, malformed storage, reset) and `ChartPlate` | `src/state/__tests__/chartStyle.test.ts`, `src/components/__tests__/chartPlate.test.tsx` |
-| Chart top ≤ 300px at 1280×800, reflow without remount, grid scroll kept, 390px without sideways overflow | `e2e/layout.spec.ts` |
+| Chart top ≤ 300px at 1280×800, reflow without remount, grid scroll kept, 390px without sideways overflow, all four tabs unclipped at 430px and 390px | `e2e/layout.spec.ts` |
 | Exported PNG text drawn in Plex (differs from the system-font export at equal size) | `e2e/layout.spec.ts` |
+| `?demo=1` opens Compare All on Climate Trends, and a reload adds no duplicates | `src/__tests__/App.test.tsx`, `e2e/demo.spec.ts` |
 | Chart heights follow `46vh`; `.ws-analysis` caps at 1400px | `e2e/monthly.spec.ts` |
 | Grid geometry: 26px rows, 40px header, 66px gutter | `src/components/spreadsheet/types.ts` |
