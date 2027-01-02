@@ -7,23 +7,27 @@ Climate station data reader and analysis app by Aiden Cabrera for the Ramapo Cli
 Runs locally in the browser (React + TypeScript + a Python/`numpy` engine via Pyodide) with no backend server. To try it without uploading files, choose **Load sample stations**: real NOAA GHCN-Daily records for Philadelphia, LaGuardia and Newark airports ([details](#sample-stations)).
 
 <p>
-  <img src="docs/screenshots/trends-workspace.png" alt="LaGuardia Airport, 1940–2026. Annual counts of days above 89.0°F with a rising linear trend and a 9-year Gaussian smooth. The station list flags a possible shift at Newark." width="1440" height="900" />
+  <img src="docs/screenshots/trends-workspace.png" alt="Climate Trends tab for LaGuardia, 1940–2026, headed 'LaGuardia gained 1.1 hot days per decade'. The chart shows annual days above 89.0°F with a rising linear trend and a 9-year Gaussian smooth. Below it, a row of test results reads 'Both tests (p &lt; 0.05)' in green. The station list flags a possible shift at Newark." width="1440" height="900" />
   <br />
-  <em>LaGuardia’s annual hot day count rose by an estimated 1.1 days per decade over 1940–2026 (n = 87). Both tests found a significant trend after accounting for autocorrelation (linear p = 0.004, Mann-Kendall p = 0.01).</em>
+  <em>Climate Trends puts the finding above the chart and the test results below it. LaGuardia gained an estimated 1.1 hot days per decade over 1940–2026 (n = 87). The trend is significant in both tests after accounting for autocorrelation (linear p = 0.004, Mann-Kendall p = 0.01).</em>
 </p>
 
 <p>
-  <img src="docs/screenshots/cycles-wavelet.png" alt="Detrended LaGuardia Hot Days, 1940–2026. The MESA spectrum peaks near 3.4 years below the 95% red-noise threshold. A Morlet wavelet scalogram shows a localized patch of high power near 2010." width="1440" height="1390" />
+  <img src="docs/screenshots/cycles-wavelet.png" alt="Cycles tab for detrended LaGuardia Hot Days, 1940–2026. The MESA spectrum has an open circle at its largest peak, near 3.4 years, well below the dashed 95% red-noise line. Below it, a Morlet wavelet scalogram shows a small patch of high power near 2010, beside the global power curve." width="1440" height="1357" />
   <br />
-  <em>No spectral peak clears the 95% red-noise threshold over the full record. The wavelet analysis shows significant power at periods of 2.2–3.1 years, mainly during 2002–2013.</em>
+  <em>Cycles states a finding above each chart. No spectral peak clears the 95% red-noise threshold over the full record. The wavelet analysis shows significant power at periods of 2.2–3.1 years, mainly during 2002–2013.</em>
 </p>
 
 ## What it does
 
 - **Import & spreadsheet:** Opens the main NOAA climate CSVs (see [Supported files](#supported-files)), Excel workbooks (`.xlsx`/`.xls`, with a sheet picker that preselects NOAA daily data in multi-sheet workbooks), pre-computed annual `.txt` series, and generic tables with column mapping. Includes a virtualized spreadsheet for sorting, filtering, editing, and exporting large daily tables, with local browser autosave.
 - **Data quality:** Checks yearly coverage per variable (`TMAX`, `TMIN`, `PRCP`, `SNOW`, `SNWD`, `TAVG`) with an 80% valid-day (or valid-month) threshold, and runs Pettitt and SNHT changepoint detection (with pairwise checks across loaded stations) to flag likely station moves or instrument changes.
-- **Climate trends:** Built-in and customizable indices for Hot Days (`TMAX > 95th percentile`), Cold Days (`TMIN < 5th percentile`), Annual Precipitation, Heavy Rain Days (`> 1 in`), and 5-Day Storms (`> 3 in`). Temperature cutoffs can be a percentile of the analysis years, the full record or custom baseline years, or a fixed °F/°C value (such as `< 32°F`). Years that pass the 80% completeness rule but lack a whole calendar month are flagged. Computes linear regression, Mann-Kendall, Theil-Sen slope, linear detrending, Gaussian smoothing, and multi-station comparisons, with CSV, PNG and headerless ANCLIM `.txt` export (optionally filling missing years with `-999.9`). Significance accounts for autocorrelation by default (effective sample size for the linear test, Hamed-Rao for Mann-Kendall), with a toggle for the raw p-values. When a station has a detected break, the trends before and after it are shown separately.
-- **Cycles:** Maximum Entropy Spectral Analysis (MESA / Burg, FPE/AIC order selection, 95% AR(1) red-noise reference) and Morlet Continuous Wavelet Transform (Torrence & Compo, 95% significance contours, Cone of Influence, Global Wavelet Power), with series and figure export.
+- **Climate trends:** States the fitted change above the chart, or "No clear trend" when neither test is significant.
+  - **Indices:** Hot Days and Warm Nights (`TMAX` or `TMIN` above the 95th percentile), Cold Days and Cold Nights (`TMAX` or `TMIN` below the 5th), Annual Precipitation, Heavy Rain Days (`> 1 in`), 5-Day Storms (`> 3 in`), and a custom index on any numeric column. Temperature cutoffs can be a percentile of the analysis years, the full record or custom baseline years, or a fixed °F/°C value (such as `< 32°F`).
+  - **Tests:** Linear regression, Mann-Kendall and Theil-Sen slope. Significance accounts for autocorrelation by default (effective sample size for the linear test, Hamed-Rao for Mann-Kendall); clear **Account for autocorrelation** for the raw p-values. Years that pass the 80% rule but lack a whole calendar month are flagged, and when a station has a detected break, the trends before and after it are shown separately.
+  - **Charts:** Annual values, linear trend, 9-year Gaussian smooth and residuals can each be shown or hidden. **Compare All** overlays every station of the same kind. **Open in Cycles** carries the index over with its trend removed.
+- **Cycles:** Maximum Entropy Spectral Analysis (MESA / Burg, FPE/AIC order selection, 95% AR(1) red-noise reference) and Morlet Continuous Wavelet Transform (Torrence & Compo, 95% significance contours, Cone of Influence, Global Wavelet Power).
+- **Export:** **Download PNG** and **Chart style** sit above the charts. Trends export as CSV and cycle series as `.txt`; both tabs also offer headerless **ANCLIM (.txt)** files, with missing years optionally written as `-999.9`.
 
 ## Supported files
 
