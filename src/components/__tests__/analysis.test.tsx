@@ -230,12 +230,13 @@ describe('autocorrelation setting', () => {
   it('is on by default and switches the summary and citation without recomputing', async () => {
     show({ tab: 'trends' });
     await screen.findByText(/Mann-Kendall loses significance after autocorrelation adjustment/, { selector: '.stat-cite' });
-    const headline = () => screen.getByText(/Hot days at A rose/).textContent;
+    const headline = () => screen.getByRole('heading', { name: /A gained/ }).textContent;
     const summary = headline();
-    expect(summary).toBe('Hot days at A rose by 2.0 per decade (+0.8 days/yr since 1998).');
+    expect(summary).toBe('A gained 2.0 hot days per decade');
+    expect(screen.getByText(/1998–2002 · up 0.8 days\/year/)).toBeTruthy();
     expect(toggle().checked).toBe(true);
     expect(readings()).toEqual({
-      'Significance': '†linear only',
+      'Significance': 'Linear test only',
       'Linear t-test': 'p = 0.02 (unadj. p = 0.01)',
       'Mann-Kendall': 'p = 0.09 (unadj. p = 0.03) · τ +0.50',
       'Sen slope': '+1.0 per decade',
@@ -247,11 +248,34 @@ describe('autocorrelation setting', () => {
     expect(screen.queryByText(/Mann-Kendall loses significance/)).toBeNull();
     expect(headline()).toBe(summary);
     expect(readings()).toMatchObject({
-      'Significance': '**both tests',
+      'Significance': 'Both tests (p < 0.05)',
       'Linear t-test': 'p = 0.01 (adj. p = 0.02)',
       'Mann-Kendall': 'p = 0.03 (adj. p = 0.09) · τ +0.50',
     });
     expect(vi.mocked(climate.call).mock.calls).toHaveLength(calls);
+  });
+
+  it('leads with uncertainty when adjustment removes significance and keeps the slope in context', async () => {
+    vi.mocked(climate.call).mockImplementation((fn, payload, scope = '') => {
+      const result = fixture(fn, payload as Record<string, unknown>);
+      if (result.trends) {
+        result.trends.stats.significance_adjusted = 'ns';
+        result.trends.stats.linear.p_value_adjusted = 0.08;
+      }
+      if (result.rows) {
+        for (const row of result.rows) row.significance_adjusted = 'ns';
+        result.rows[0].significance = 'ns';
+      }
+      return { scope, id: 99, promise: Promise.resolve(result) };
+    });
+    show({ tab: 'trends' });
+    await screen.findByRole('heading', { name: 'No clear trend in hot days at A' });
+    expect(screen.getByText('Fitted slope +2.0 per decade · 1998–2002')).toBeTruthy();
+    expect(readings().Significance).toBe('Not significant');
+    fireEvent.click(screen.getByText('Compare All'));
+    await screen.findByRole('heading', { name: 'No clear trend in hot days across 2 stations' });
+    fireEvent.click(toggle());
+    expect(screen.getByRole('heading', { name: 'Hot days across 2 stations — 1 of 2 significant' })).toBeTruthy();
   });
 
   it('explains disagreement when only the unadjusted linear test is significant', async () => {
@@ -266,7 +290,7 @@ describe('autocorrelation setting', () => {
     show({ tab: 'trends', adjustAutocorr: false });
     await screen.findByText(/The tests disagree\. Outliers may drive the linear fit\./, { selector: '.stat-cite' });
     expect(toggle().checked).toBe(false);
-    expect(readings().Significance).toBe('†linear only');
+    expect(readings().Significance).toBe('Linear test only');
   });
 
   it('switches Compare All table and CSV order without recomputing', async () => {
@@ -276,6 +300,8 @@ describe('autocorrelation setting', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
       return vi.mocked(downloadText).mock.calls.at(-1)![1];
     };
+    expect(screen.getByRole('heading', { name: 'Hot days rose at all 2 stations' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Cutoff' })).toBeTruthy();
     expect(row.textContent).toContain('0.020.09†');
     expect(csvHeader()).toContain('Adjusted linear p,Modified Mann-Kendall p,Adjusted significance,Linear p,Mann-Kendall p,Significance');
     const calls = vi.mocked(climate.call).mock.calls.length;
@@ -384,6 +410,7 @@ describe('daily analysis views', () => {
     expect(screen.getByRole('button', { name: 'Fixed °F' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByRole('combobox', { name: 'Baseline' })).toBeNull();
     await waitFor(() => expect(last()).toMatchObject({ threshold: { mode: 'fixed', value: 90, unit: '°F' } }));
+    await screen.findByText('Annual days above 90°F · fixed threshold · 1998–2002 · up 0.8 days/year');
     const fixed = screen.getByLabelText('Hot Days cutoff in °F');
     fireEvent.change(fixed, { target: { value: '91' } });
     fireEvent.blur(fixed);

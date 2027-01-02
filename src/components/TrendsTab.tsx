@@ -4,8 +4,8 @@ import { chartTheme, C, CHART_HEIGHT } from '../lib/chartTheme';
 import { toCsv } from '../lib/csv';
 import { anclimText, downloadText } from '../lib/download';
 import {
-  autoDigits, EXTREME_ORDER, fmtNum, fmtP, pText, fmtSigned, isExtreme,
-  MINUS, monthGapText, safeFileName, SIG_TEXT, yearRanges, yearSpan,
+  autoDigits, EXTREME_ORDER, EXTREMES, fmtNum, fmtP, fmtSigned, isExtreme,
+  monthGapText, ordinal, pText, safeFileName, SIG_TEXT, tidy, yearRanges, yearSpan,
 } from '../lib/format';
 import {
   customIssue, extremeCompareNote, extremeCutoffNote, extremeFileTag, hasVariable, indexColumns, indexOptions, indexVariable, seriesColumn,
@@ -21,7 +21,7 @@ import { AnclimExport, CustomIndexBuilder, SeriesControls, ThresholdControl } fr
 import { annualSeriesStyle, markedLine, seriesStyle, stationStyle, stroke, useChartStyle, type SeriesStyle } from '../state/chartStyle';
 import { ChartPlate } from './ChartPlate';
 import { PlotlyChart, type PlotHandle } from './PlotlyChart';
-import { SigBadge, StatLedger, type LedgerEntry } from './StatLedger';
+import { SignificanceReading, StatLedger, type LedgerEntry } from './StatLedger';
 
 const SUBJECT: Record<IndexType, string> = {
   hot: 'Hot days',
@@ -115,17 +115,19 @@ function pPair(raw: number, adjusted: Num, adjust: boolean): string {
 // Single station
 // ---------------------------------------------------------------------------
 
-function totalChange(it: AnyIndexType, slopePerYear: number, years: number, firstYear: number, unit: string | null): string {
-  const change = slopePerYear * years;
-  const digits = Math.abs(change) >= 10 ? 0 : 1;
-  const mag = Math.abs(change).toFixed(digits);
-  const noun = it === 'warm_nights' || it === 'cold' ? 'nights'
-    : isExtreme(it) || it === 'heavy' ? 'days' : it === 'storm5' ? 'events' : null;
-  if (noun) {
-    return change >= 0 ? `+${mag} ${noun}/yr since ${firstYear}` : `${mag} fewer ${noun}/yr since ${firstYear}`;
-  }
-  const u = unit ? (it === 'prcp' ? `${unit}/yr` : unit) : '';
-  return `${change >= 0 ? '+' : MINUS}${mag}${u ? ` ${u}` : ''} since ${firstYear}`;
+function FindingHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="finding-header">
+      <h2 className="finding-title">{title}</h2>
+      <p className="finding-sub">{subtitle}</p>
+    </div>
+  );
+}
+
+function totalChange(change: number, unit: string | null): string {
+  const magnitude = Math.abs(change);
+  const digits = magnitude >= 10 ? 0 : autoDigits(change);
+  return `${change >= 0 ? 'up' : 'down'} ${tidy(magnitude, digits)}${unit ? ` ${unit}` : ''}`;
 }
 
 function SegmentTrend({ name, segment, unit, adjust }: { name: string; segment: TrendSegment; unit: string | null; adjust: boolean }) {
@@ -257,10 +259,10 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     const header = yHeader(yAxisTitle(it, index.unit, valueUnit, index.variable, index.label));
     // Both charts keep the same side margins, so their year axes line up.
     const layout = baseLayout({
-      margin: { l: 64, r: 16, t: header.topMargin, b: 34 },
+      margin: { l: 42, r: 12, t: header.topMargin, b: 34 },
       annotations: [header.annotation],
-      xaxis: axis({ range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ rangemode: index.unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
+      xaxis: axis({ showgrid: false, range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
+      yaxis: axis({ showline: false, ticks: '', rangemode: index.unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
     });
     const resid = trends.residuals;
     const maxAbs = Math.max(1e-9, ...resid.map((v) => (v === null ? 0 : Math.abs(v))));
@@ -278,11 +280,11 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
     ];
     const residHeader = yHeader('Residual');
     const residLayout = baseLayout({
-      margin: { l: 64, r: 16, t: residHeader.topMargin, b: 34 },
+      margin: { l: 42, r: 12, t: residHeader.topMargin, b: 34 },
       annotations: [residHeader.annotation],
       bargap: 0.15,
-      xaxis: axis({ range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
-      yaxis: axis({ range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
+      xaxis: axis({ showgrid: false, range: [scope.yearStart - 0.5, scope.yearEnd + 0.5] }),
+      yaxis: axis({ showline: false, ticks: '', range: [-maxAbs * 1.12, maxAbs * 1.12], zeroline: true, zerolinecolor: C.muted, zerolinewidth: 1 }),
     });
     return { traces, layout, residData, residLayout, series, layers: { annual, trend, gauss, resid: pos } };
   }, [r, style, s.layers, scope.yearStart, scope.yearEnd, it, valueUnit]);
@@ -311,31 +313,36 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
       const d = autoDigits(slope);
       const first = validYears[0];
       const last = validYears[validYears.length - 1];
+      const period = `${first}–${last}`;
       if (sig === 'ns') {
-        lead = (
-          <p className="stat-lead">
-            {label} at {st.name} showed <strong>no clear trend</strong> over {first}–{last} (fitted slope {fmtSigned(slope, d)} {perDecadeUnit(unit)}, within normal
-            year-to-year variation).
-          </p>
-        );
+        lead = <FindingHeader title={`No clear trend in ${label.toLowerCase()} at ${st.name}`}
+          subtitle={`Fitted slope ${fmtSigned(slope, d)} ${perDecadeUnit(unit)} · ${period}`} />;
       } else {
-        lead = (
-          <p className="stat-lead">
-            {label} at {st.name} {slope >= 0 ? 'rose' : 'fell'} by{' '}
-            <strong>
-              {Math.abs(slope).toFixed(d)} {perDecadeUnit(unit)}
-            </strong>{' '}
-            ({totalChange(it, lin.slope_per_year, last - first, first, unit)}).
-          </p>
-        );
+        const count = isExtreme(it) || it === 'heavy' || it === 'storm5';
+        const amount = Math.abs(slope).toFixed(d);
+        const title = count
+          ? `${st.name} ${slope >= 0 ? 'gained' : 'lost'} ${amount} ${label.toLowerCase()} per decade`
+          : `${label} at ${st.name} ${slope >= 0 ? 'rose' : 'fell'} ${amount} ${perDecadeUnit(unit)}`;
+        const noun = it === 'warm_nights' || it === 'cold' ? 'nights' : it === 'storm5' ? 'events' : 'days';
+        const changeUnit = count ? `${noun}/year` : it === 'prcp' ? `${unit}/year` : unit;
+        const change = totalChange(lin.slope_per_year * (last - first), changeUnit);
+        let definition = it === 'prcp' ? 'Annual precipitation total' : count ? r.index.label : '';
+        if (isExtreme(it) && r.index.cutoff_value != null) {
+          const aboveBelow = EXTREMES[it].comparison === '>' ? 'above' : 'below';
+          const fixed = r.index.cutoff?.mode === 'fixed';
+          const value = fixed ? tidy(r.index.cutoff_value, 6) : fmtNum(r.index.cutoff_value, 1);
+          const mode = fixed ? 'fixed threshold' : `${ordinal(s.thresholds[it])} percentile`;
+          definition = `Annual ${noun} ${aboveBelow} ${value}${r.index.cutoff_unit} · ${mode}`;
+        }
+        lead = <FindingHeader title={title} subtitle={[definition, period, change].filter(Boolean).join(' · ')} />;
       }
       if (sig === '†') {
         notes.push(stats.significance === '**'
-          ? '† Mann-Kendall loses significance after autocorrelation adjustment.'
-          : '† The tests disagree. Outliers may drive the linear fit.');
+          ? 'Mann-Kendall loses significance after autocorrelation adjustment.'
+          : 'The tests disagree. Outliers may drive the linear fit.');
       }
       ledger = [
-        { term: 'Significance', value: <SigBadge sig={sig} /> },
+        { term: 'Significance', value: <SignificanceReading sig={sig} /> },
         { term: 'Linear t-test', value: pPair(lin.p_value, lin.p_value_adjusted, s.adjustAutocorr) },
         {
           term: 'Mann-Kendall',
@@ -414,6 +421,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         </div>
       ) : chart ? (
         <>
+          {lead}
           <ChartPlate left={<LayerChecks {...chart.layers} />} series={chart.series} plotRef={chartRef} filename={fileBase}>
             <PlotlyChart ref={chartRef} data={chart.traces} layout={chart.layout} height={height} ariaLabel={`${label} at ${st.name}, ${scope.yearStart}–${scope.yearEnd}`} />
           </ChartPlate>
@@ -451,66 +459,62 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
           </div>
         </div>
       )}
-      <div>
-        <div className="stat-header">
-          {lead}
-          <AutocorrelationToggle />
-        </div>
-        {ledger.length > 0 && <StatLedger entries={ledger} label="Trend statistics" />}
+      {ledger.length > 0 && <StatLedger entries={ledger} label="Trend statistics" />}
+      <div className="stat-support">
         {notes.length > 0 && <p className="stat-cite">{notes.join(' ')}</p>}
-        {gaps.length > 0 && (
-          <p className="stat-cite gap-note" role="note">
-            <strong>Whole months missing</strong> in {gaps.length === 1 ? 'a year' : `${gaps.length} years`} that passed the 80% rule:{' '}
-            {monthGapText(gaps)}. These years are still used, but their values may miss {gaps.length === 1 ? 'that' : 'those'} season's
-            {isExtreme(it) || it === 'heavy' || it === 'storm5' ? ' events' : ' observations'}.
-          </p>
-        )}
-        {partialBaseline && (
-          <p className="stat-cite gap-note" role="note">
-            <strong>Baseline only partly covered:</strong> {st.name} has data for only {yearSpan(partialBaseline.used)} of the{' '}
-            {partialBaseline.baseline} baseline, so the cutoff comes from {partialBaseline.used[0] === partialBaseline.used[1] ? 'that year' : 'those years'} alone.
-          </p>
-        )}
+        <details className="plain-details">
+          <summary>About these tests</summary>
+          <div className="details-body">
+            <p>
+              <strong>Linear t-test</strong> fits a least-squares line and tests whether its slope differs from zero (p &lt; 0.05).
+            </p>
+            <p>
+              <strong>Mann-Kendall (τ)</strong> tests for a steady rise or fall without assuming a straight line or normal data; the <strong>Theil-Sen</strong> slope is
+              the median of all pairwise slopes.
+            </p>
+            <p>
+              <strong>Autocorrelation</strong> means neighboring years resemble each other, reducing the effective number of independent years. With{' '}
+              <em>Account for autocorrelation</em> on, the linear t-test adjusts smoothly using lag-1 correlation, while Mann-Kendall uses the{' '}
+              <strong>Hamed-Rao</strong> correction (counting only rank autocorrelations past the 95% threshold, so its p-value often stays unchanged).
+            </p>
+            <p>
+              The adjustment is one-sided: it only makes tests stricter under positive autocorrelation and never inflates significance. Turn it off for
+              unadjusted p-values (e.g., to match Excel or SciPy).
+            </p>
+            <p>
+              Significance uses the p-values listed first below the chart. In comparisons and CSV files, <strong>**</strong> means both tests
+              have p &lt; 0.05, <strong>*</strong> means Mann-Kendall only, <strong>†</strong> means linear test only, and <strong>ns</strong> means neither test is significant.
+            </p>
+            <p>
+              <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Monthly files need 10 of 12 months, or all 3 in a season. A
+              valid year can still lack a whole month, such as all of January and February, so those years are flagged below the chart.
+            </p>
+            <p>
+              <strong>Temperature cutoffs:</strong> a <em>percentile</em> from the <em>analysis years</em> uses daily values from their valid years only, so it moves
+              when the range changes. A <em>full record</em> or <em>custom years</em> baseline uses every daily value in those years, like the legacy Excel{' '}
+              <code>PERCENTILE(B:B)</code> sheets. A <em>fixed</em> cutoff such as 32°F never moves. Counts are strict: above means &gt;, below means &lt;.
+            </p>
+            <p>
+              <strong>{window}-yr Gaussian</strong> smoothing uses weights ∝ exp(−k²/2σ²) with σ = window/6 = {fmtNum(sigma, 1)} yr, truncated at ±3σ, with reflected
+              ends. Residuals are the annual values minus the linear trend.
+            </p>
+          </div>
+        </details>
+        <AutocorrelationToggle />
       </div>
-
-      <details className="plain-details">
-        <summary>About these tests</summary>
-        <div className="details-body">
-          <p>
-            <strong>Linear t-test</strong> fits a least-squares line and tests whether its slope differs from zero (p &lt; 0.05).
-          </p>
-          <p>
-            <strong>Mann-Kendall (τ)</strong> tests for a steady rise or fall without assuming a straight line or normal data; the <strong>Theil-Sen</strong> slope is
-            the median of all pairwise slopes.
-          </p>
-          <p>
-            <strong>Autocorrelation</strong> means neighboring years resemble each other, reducing the effective number of independent years. With{' '}
-            <em>Account for autocorrelation</em> on, the linear t-test adjusts smoothly using lag-1 correlation, while Mann-Kendall uses the{' '}
-            <strong>Hamed-Rao</strong> correction (counting only rank autocorrelations past the 95% threshold, so its p-value often stays unchanged).
-          </p>
-          <p>
-            The adjustment is one-sided: it only makes tests stricter under positive autocorrelation and never inflates significance. Turn it off for
-            unadjusted p-values (e.g., to match Excel or SciPy).
-          </p>
-          <p>
-            Significance markers use the p-values listed first below the chart. <strong>**</strong> both tests p &lt; 0.05 · <strong>*</strong> Mann-Kendall only · <strong>†</strong> linear test
-            only · <strong>ns</strong> no clear trend.
-          </p>
-          <p>
-            <strong>Valid years:</strong> at least 80% of days in the year or selected season must be observed. Monthly files need 10 of 12 months, or all 3 in a season. A
-            valid year can still lack a whole month, such as all of January and February, so those years are flagged below the chart.
-          </p>
-          <p>
-            <strong>Temperature cutoffs:</strong> a <em>percentile</em> from the <em>analysis years</em> uses daily values from their valid years only, so it moves
-            when the range changes. A <em>full record</em> or <em>custom years</em> baseline uses every daily value in those years, like the legacy Excel{' '}
-            <code>PERCENTILE(B:B)</code> sheets. A <em>fixed</em> cutoff such as 32°F never moves. Counts are strict: above means &gt;, below means &lt;.
-          </p>
-          <p>
-            <strong>{window}-yr Gaussian</strong> smoothing uses weights ∝ exp(−k²/2σ²) with σ = window/6 = {fmtNum(sigma, 1)} yr, truncated at ±3σ, with reflected
-            ends. Residuals are the annual values minus the linear trend.
-          </p>
-        </div>
-      </details>
+      {gaps.length > 0 && (
+        <p className="stat-cite gap-note" role="note">
+          <strong>Whole months missing</strong> in {gaps.length === 1 ? 'a year' : `${gaps.length} years`} that passed the 80% rule:{' '}
+          {monthGapText(gaps)}. These years are still used, but their values may miss {gaps.length === 1 ? 'that' : 'those'} season's
+          {isExtreme(it) || it === 'heavy' || it === 'storm5' ? ' events' : ' observations'}.
+        </p>
+      )}
+      {partialBaseline && (
+        <p className="stat-cite gap-note" role="note">
+          <strong>Baseline only partly covered:</strong> {st.name} has data for only {yearSpan(partialBaseline.used)} of the{' '}
+          {partialBaseline.baseline} baseline, so the cutoff comes from {partialBaseline.used[0] === partialBaseline.used[1] ? 'that year' : 'those years'} alone.
+        </p>
+      )}
 
       <div className="action-footer">
         <div className="btn-group">
@@ -521,7 +525,7 @@ function SingleTrends({ st, it }: { st: StationMeta; it: AnyIndexType }) {
         </div>
         <button
           type="button"
-          className="btn-maroon"
+          className="btn-outline"
           onClick={() => {
             dispatch({ type: 'settings', patch: { cycles: { ...s.cycles, index: it === 'annual_series' || it === 'monthly' ? s.cycles.index : it, series: 'residuals' } } });
             dispatch({ type: 'setTab', tab: 'cycles' });
@@ -551,6 +555,28 @@ function comparisonHomogeneity(quality: QualityAll, stationId: string, variable:
 
 function escapeHover(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function comparisonFinding(rows: CompareRow[], label: string, adjust: boolean, valueUnit: string | null) {
+  const n = rows.length;
+  const slopes = rows.flatMap((r) => r.slope_per_decade == null ? [] : [r.slope_per_decade]);
+  const sigCount = rows.filter((r) => activeSig(r, adjust) !== 'ns').length;
+  const stations = n === 1 ? '1 station' : `${n} stations`;
+  let title = `${label} across ${stations} — ${sigCount} of ${n} significant`;
+  if (!slopes.length) title = `Too few valid years to compare ${label.toLowerCase()}`;
+  else if (!sigCount) title = `No clear trend in ${label.toLowerCase()} across ${stations}`;
+  else if (sigCount === n && slopes.length === n) {
+    const where = n === 1 ? rows[0].station_name : `all ${stations}`;
+    if (slopes.every((v) => v > 0)) title = `${label} rose at ${where}`;
+    if (slopes.every((v) => v < 0)) title = `${label} fell at ${where}`;
+  }
+  const unit = rows[0].unit ?? valueUnit;
+  if (!slopes.length || rows.some((r) => r.unit !== rows[0].unit)) return { title, range: '' };
+  const min = Math.min(...slopes);
+  const max = Math.max(...slopes);
+  const digits = Math.max(autoDigits(min), autoDigits(max));
+  const span = min === max ? fmtSigned(min, digits) : `${fmtSigned(min, digits)} to ${fmtSigned(max, digits)}`;
+  return { title, range: `${slopes.length === 1 ? 'Slope' : 'Slopes'} ${span} ${perDecadeUnit(unit)}` };
 }
 
 function CompareTrends({ it }: { it: AnyIndexType }) {
@@ -668,11 +694,11 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
     return {
       traces, series, layers: { annual, trend, gauss },
       layout: baseLayout({
-        margin: { l: 64, r: 16, t: header.topMargin, b: 40 },
+        margin: { l: 42, r: 12, t: header.topMargin, b: 40 },
         showlegend: true,
         legend: { orientation: 'v', x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', font: { size: 12.5 * scale } },
-        xaxis: axis({ range: [common[0] - 0.5, common[1] + 0.5] }),
-        yaxis: axis({ rangemode: unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
+        xaxis: axis({ showgrid: false, range: [common[0] - 0.5, common[1] + 0.5] }),
+        yaxis: axis({ showline: false, ticks: '', rangemode: unit && it !== 'annual_series' && it !== 'monthly' && it !== 'custom' ? 'tozero' : 'normal' }),
         annotations: [header.annotation],
       }),
     };
@@ -681,6 +707,16 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
   const height = CHART_HEIGHT.trends;
 
   if (!common) return <p className="info-note">The loaded stations have no complete years in common within {scope.yearStart}–{scope.yearEnd}.</p>;
+
+  const label = it === 'custom' || it === 'monthly' ? rows[0]?.label : subject(it, column);
+  const sharedUnit = members.every((m) => m.valueUnit === valueUnit) ? valueUnit : null;
+  const finding = rows.length ? comparisonFinding(rows, label, s.adjustAutocorr, sharedUnit) : null;
+  const subtitle = [
+    `Common period ${common[0]}–${common[1]}`,
+    finding?.range,
+    isExtreme(it) && extremeCompareNote(it, s),
+    state.stations.length > members.length && `${scope.group} files only`,
+  ].filter(Boolean).join(' · ');
 
   const exportCsv = () => {
     // The p-values in use come first; both sets are always exported.
@@ -708,6 +744,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           it !== 'custom' && <ThresholdControl it={it} cutoff={null} />
         )}
       </div>
+      {!error && finding && <FindingHeader title={finding.title} subtitle={subtitle} />}
       {error ? (
         <div className="inline-error" role="alert">
           <span>Could not compare stations: {error}</span>
@@ -724,14 +761,10 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           {loading ? 'Comparing stations…' : 'No results'}
         </div>
       )}
-      <div className="stat-header">
-        <p className="sec-note">
-          Common period {common[0]}–{common[1]}
-          {isExtreme(it) ? ` · ${extremeCompareNote(it, s)}` : ''}
-          {state.stations.length > members.length ? ` · ${scope.group} files only` : ''}
-          {chart ? ' · Click legend entries to toggle' : ''}
-          {engineErrors.length ? ` · ${engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}` : ''}
-        </p>
+      <div className="stat-support">
+        {engineErrors.length > 0 && (
+          <p className="stat-cite">{engineErrors.map((e) => `${names.get(e.station_id) ?? e.station_id}: ${e.error}`).join('; ')}</p>
+        )}
         <AutocorrelationToggle />
       </div>
       {gapNotes.length > 0 && (
@@ -750,7 +783,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           <thead>
             <tr>
               <th>Station</th>
-              <th>Index</th>
+              {isExtreme(it) ? <th className="num">Cutoff</th> : <th>Index</th>}
               <th className="num">Slope / decade</th>
               <th className="num">Sen slope</th>
               <th className="num">Mann-Kendall τ</th>
@@ -769,12 +802,16 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
                     <span className="st-swatch" style={{ backgroundColor: stations.get(r.station_id)?.color }} aria-hidden="true" />
                     <strong>{names.get(r.station_id) ?? r.station_name}</strong>
                   </td>
-                  <td>
-                    {isExtreme(r.index_type) ? SUBJECT[r.index_type] : r.label}
-                    {(isExtreme(r.index_type) || (r.index_type === 'custom' && s.customIndex.mode === 'percentile')) && r.cutoff_value != null && (
-                      <div className="sec-note">{fmtNum(r.cutoff_value, 2)} {r.cutoff_unit}</div>
-                    )}
-                  </td>
+                  {isExtreme(it) ? (
+                    <td className="num">{r.cutoff_value == null ? '—' : `${fmtNum(r.cutoff_value, 1)} ${r.cutoff_unit}`}</td>
+                  ) : (
+                    <td>
+                      {r.label}
+                      {it === 'custom' && s.customIndex.mode === 'percentile' && r.cutoff_value != null && (
+                        <div className="sec-note">{fmtNum(r.cutoff_value, 2)} {r.cutoff_unit}</div>
+                      )}
+                    </td>
+                  )}
                   <td className="num">
                     {fmtSigned(r.slope_per_decade, autoDigits(r.slope_per_decade ?? 0))} {r.unit}
                   </td>
@@ -790,7 +827,7 @@ function CompareTrends({ it }: { it: AnyIndexType }) {
           </tbody>
         </table>
       </div>
-      <p className="stat-cite" style={{ marginTop: 10, marginBottom: 0 }}>
+      <p className="stat-cite comparison-key">
         ** both tests (p &lt; 0.05) · * Mann-Kendall only · † linear only · ns not significant ·{' '}
         {s.adjustAutocorr ? 'autocorrelation-adjusted p-values' : 'unadjusted p-values'}
       </p>

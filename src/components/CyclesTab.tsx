@@ -123,8 +123,8 @@ function mesaTraces(
       textfont: { size: 12.5 * scale, weight: 600, color: C.ink },
       opacity: curve.opacity,
       marker: {
-        symbol: 'square',
-        size: 8,
+        symbol: 'circle',
+        size: 7,
         color: pk.map((p) => (p.significant ? color : '#FFFFFF')),
         line: { color, width: 1.5 },
       },
@@ -398,11 +398,12 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
     body = (
       <>
         <div className="sec-head">
-          <h2 className="sec-title">Power spectrum (MESA)</h2>
+          <h2 className="sec-title cycle-title">Power spectrum (MESA)</h2>
           <MesaSettings />
         </div>
         {r.mesa && mesaChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
+            <p className="finding-title finding-title-sm">{mesaLead(r.mesa, series, where)}</p>
             <ChartPlate
               left={<span className="sec-note">AR order {r.mesa.ar_order} ({arMode})</span>}
               series={mesaChart.series}
@@ -413,9 +414,8 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
               <PlotlyChart ref={mesaRef} data={mesaChart.data} layout={mesaChart.layout} height={CHART_HEIGHT.mesa} ariaLabel={`MESA power spectrum ${where}`} />
             </ChartPlate>
             <div className="inline-legend">
-              {dashWord(mesaChart.series[1])} line = 95% AR(1) level · Filled squares = significant peaks
+              {dashWord(mesaChart.series[1])} line = 95% AR(1) level · Filled circles = significant peaks
             </div>
-            <p className="stat-lead">{mesaLead(r.mesa, series, where)}</p>
             {interp.length > 0 && <p className="stat-cite">Missing years filled by linear interpolation: {interp.join(', ')}.</p>}
           </div>
         ) : (
@@ -425,10 +425,11 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
         <hr className="section-rule" />
 
         <div className="sec-head">
-          <h2 className="sec-title">Wavelet scalogram (Morlet CWT)</h2>
+          <h2 className="sec-title cycle-title">Wavelet scalogram (Morlet CWT)</h2>
         </div>
         {r.wavelet && cwtChart ? (
           <div className={res.stale ? 'is-stale' : undefined}>
+            <p className="finding-title finding-title-sm">{cwtLead(r.wavelet)}</p>
             <ChartPlate
               series={cwtChart.series}
               wavelet
@@ -442,7 +443,6 @@ function useSingleCycles(st: StationMeta, it: AnyIndexType): { body: ReactNode; 
             <div className="inline-legend">
               {dashWord(cwtChart.contour)} contour = 95% red-noise · Shaded edges = cone of influence · {dashWord(cwtChart.globalSig)} global line = 95% threshold
             </div>
-            <p className="stat-lead">{cwtLead(r.wavelet)}</p>
           </div>
         ) : (
           <p className="stat-lead">The wavelet could not be computed: {r.errors.wavelet ?? 'not enough data'}.</p>
@@ -530,9 +530,10 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
   return (
     <>
       <div className="sec-head">
-        <h2 className="sec-title">Power spectrum overlay (MESA · all stations)</h2>
+        <h2 className="sec-title cycle-title">Power spectrum overlay (MESA · all stations)</h2>
         <MesaSettings />
       </div>
+      {ready.length > 0 && <p className="finding-title finding-title-sm">Peaks above the 95% level — {sig}.</p>}
       {chart ? (
         <ChartPlate
           left={common && <span className="sec-note">Common period {common[0]}–{common[1]}</span>}
@@ -549,7 +550,6 @@ function CompareCycles({ it }: { it: AnyIndexType }) {
         </div>
       )}
       <div className="inline-legend">{dashWord(seriesStyle(style, 'compareSig', '95% AR(1) level'))} lines = each station’s 95% AR(1) level</div>
-      {ready.length > 0 && <p className="stat-lead">Peaks above the 95% level — {sig}.</p>}
       {failed.length > 0 && <p className="stat-cite">{failed.map((f) => `${f.st.name}: ${f.msg}`).join(' · ')}</p>}
       <p className="sec-note">Select a single station to see its wavelet scalogram.</p>
       <WhyDetrend />

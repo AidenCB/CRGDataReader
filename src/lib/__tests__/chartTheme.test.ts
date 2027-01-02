@@ -8,7 +8,7 @@ describe('yHeader', () => {
     const { annotation, topMargin } = yHeader('Days per year');
     expect(annotation).toMatchObject({
       text: 'Days per year', showarrow: false, xref: 'paper', x: 0, xanchor: 'left', yref: 'paper', y: 1, yanchor: 'bottom', yshift: 8,
-      font: { size: 13, weight: 600 },
+      font: { size: 13, weight: 600, color: C.muted },
     });
     expect(annotation).not.toHaveProperty('textangle');
     expect(topMargin).toBe(34);
@@ -39,7 +39,7 @@ describe('yHeader', () => {
 
 it('uses readable type for ticks, titles and hover labels', () => {
   expect(axis().tickfont).toMatchObject({ size: 13, color: '#3F3935' });
-  expect(axis()).toMatchObject({ gridcolor: '#E8E1DB', linecolor: '#B9ADA4', tickcolor: '#B9ADA4' });
+  expect(axis()).toMatchObject({ gridcolor: '#EFEAE5', linecolor: '#B9ADA4', tickcolor: '#B9ADA4' });
   expect(axisTitle('Year')).toMatchObject({ standoff: 10, font: { size: 13, weight: 600 } });
   expect(baseLayout().hoverlabel).toMatchObject({ font: { size: 13 } });
 });

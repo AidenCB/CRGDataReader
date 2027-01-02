@@ -44,15 +44,15 @@ describe('chartStyle store', () => {
       role: 'annual',
       color: C.maroon,
       opacity: 0.5,
-      width: 1.8,
-      markers: 6,
+      width: 1.5,
+      markers: 4,
       controls: 'markers',
     });
     expect(markedLine(overlaid)).toMatchObject({
       opacity: 0.5,
       mode: 'lines+markers',
-      line: { color: C.maroon, width: 1.8, dash: 'solid' },
-      marker: { color: C.maroon, size: 6, symbol: 'square' },
+      line: { color: C.maroon, width: 1.5, dash: 'solid' },
+      marker: { color: C.maroon, size: 4, symbol: 'circle' },
     });
 
     const solo = annualSeriesStyle(DEFAULT_STYLE, false);
@@ -80,7 +80,7 @@ describe('chartStyle store', () => {
     updateSeries('annual', { opacity: 0.25 });
     const current = readChartStyle();
     const homog = seriesStyle(current, 'homogeneity', 'Tested difference');
-    expect(homog).toMatchObject({ color: C.maroon, opacity: 1, width: 1.9, markers: 6, controls: 'markers' });
+    expect(homog).toMatchObject({ color: C.maroon, opacity: 1, width: 1.6, markers: 4, controls: 'markers' });
   });
 
   it('persists role styles, station colors, gridlines, text scale and wavelet colorscale', () => {

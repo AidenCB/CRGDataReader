@@ -12,7 +12,7 @@ export const C = {
   tick: '#3F3935',
   border: '#D6CCC4',
   rule: '#E8E1DB',
-  grid: '#E8E1DB',
+  grid: '#EFEAE5',
   spine: '#B9ADA4',
   amber: '#B45309',
   amberDot: '#D97706',
@@ -101,7 +101,7 @@ export function yHeader(text: string, maxChars = 40, scale = 1): { annotation: R
       y: 1,
       yanchor: 'bottom',
       yshift: 8,
-      font: { size: 13 * scale, weight: 600, color: C.ink, family: FONT },
+      font: { size: 13 * scale, weight: 600, color: C.muted, family: FONT },
     },
     topMargin: Math.ceil((34 + (lines.length - 1) * 16) * scale),
   };

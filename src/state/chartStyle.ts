@@ -14,9 +14,9 @@ interface Stroke {
 }
 
 const defaults = {
-  annual: { color: C.maroon, opacity: 0.5, width: 1.8, markers: 6 },
-  homogeneity: { color: C.maroon, width: 1.9, markers: 6 },
-  trend: { color: C.ink, width: 2.2, dash: 'dash' },
+  annual: { color: C.maroon, opacity: 0.5, width: 1.5, markers: 4 },
+  homogeneity: { color: C.maroon, width: 1.6, markers: 4 },
+  trend: { color: C.ink, width: 2, dash: 'dash' },
   smoothed: { color: C.blue, width: 2.6 },
   residualsPos: { color: C.green },
   residualsNeg: { color: '#8FB3A0' },
@@ -108,7 +108,7 @@ export function stroke(s: SeriesStyle, color = s.color) {
 }
 
 export function markedLine(s: SeriesStyle) {
-  return { ...stroke(s), mode: s.markers ? 'lines+markers' : 'lines', marker: { color: s.color, size: s.markers, symbol: 'square' } };
+  return { ...stroke(s), mode: s.markers ? 'lines+markers' : 'lines', marker: { color: s.color, size: s.markers, symbol: 'circle' } };
 }
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

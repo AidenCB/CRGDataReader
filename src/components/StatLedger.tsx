@@ -25,16 +25,8 @@ export function StatLedger({ entries, label }: { entries: LedgerEntry[]; label: 
 }
 
 const SIG_TONE: Record<Significance, string> = { '**': 'sig-both', '*': 'sig-one', '†': 'sig-one', ns: 'sig-ns' };
-const SIG_SHORT: Record<Significance, string> = { '**': 'both tests', '*': 'Mann-Kendall only', '†': 'linear only', ns: 'not significant' };
 
-/** The significance marker as a badge, with its meaning in words beside it. */
-export function SigBadge({ sig }: { sig: Significance }) {
-  return (
-    <>
-      <span className={`sig-badge ${SIG_TONE[sig]}`} title={SIG_TEXT[sig]}>
-        {sig}
-      </span>
-      {SIG_SHORT[sig]}
-    </>
-  );
+export function SignificanceReading({ sig }: { sig: Significance }) {
+  const label = sig === '**' ? 'Both tests (p < 0.05)' : SIG_TEXT[sig];
+  return <span className={`sig-reading ${SIG_TONE[sig]}`}>{label}</span>;
 }

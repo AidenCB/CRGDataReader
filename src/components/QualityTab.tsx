@@ -166,10 +166,10 @@ function HomogeneityChart({ station, series, hom, yearStart, yearEnd, stale }: {
       data: traces,
       rows,
       layout: baseLayout({
-        margin: { l: 64, r: 16, t: header.topMargin, b: 34 },
+        margin: { l: 42, r: 12, t: header.topMargin, b: 34 },
         annotations: [header.annotation],
-        xaxis: axis({ range: [yearStart - 0.5, yearEnd + 0.5], dtick: yearEnd - yearStart > 40 ? 10 : 5 }),
-        yaxis: axis(),
+        xaxis: axis({ showgrid: false, range: [yearStart - 0.5, yearEnd + 0.5], dtick: yearEnd - yearStart > 40 ? 10 : 5 }),
+        yaxis: axis({ showline: false, ticks: '' }),
         shapes,
       }),
     };

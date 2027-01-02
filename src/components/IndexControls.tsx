@@ -6,8 +6,8 @@ import {
 } from '../state/store';
 import type { BuiltInIndex, CustomAggregation, ExtremeType, Season } from '../types';
 
-function NumberCommit({ value, onCommit, min, max, label, integer = false }: {
-  value: number; onCommit: (v: number) => void; min?: number; max?: number; label: string; integer?: boolean;
+function NumberCommit({ value, onCommit, min, max, label, suffix, integer = false }: {
+  value: number; onCommit: (v: number) => void; min?: number; max?: number; label: string; suffix?: string; integer?: boolean;
 }) {
   const [draft, setDraft] = useState(String(value));
   const [bad, setBad] = useState(false);
@@ -25,26 +25,29 @@ function NumberCommit({ value, onCommit, min, max, label, integer = false }: {
     setBad(false);
     if (n !== value) onCommit(n);
   };
+  const input = (
+    <input
+      type="number"
+      aria-label={label}
+      aria-invalid={bad}
+      value={draft}
+      min={min}
+      max={max}
+      step={integer ? 1 : 'any'}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+        if (e.key === 'Escape') {
+          setDraft(String(value));
+          setBad(false);
+        }
+      }}
+    />
+  );
   return (
     <>
-      <input
-        type="number"
-        aria-label={label}
-        aria-invalid={bad}
-        value={draft}
-        min={min}
-        max={max}
-        step={integer ? 1 : 'any'}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') commit();
-          if (e.key === 'Escape') {
-            setDraft(String(value));
-            setBad(false);
-          }
-        }}
-      />
+      {suffix ? <span className="percentile-input">{input}<span className="unit-suffix">{suffix}</span></span> : input}
       {bad && <span className="amber-text" role="alert">
         {min != null && max != null ? `Enter ${min}–${max}.` : 'Enter a number.'} Still using {value}.
       </span>}
@@ -76,25 +79,23 @@ export function ThresholdControl({ it, cutoff }: { it: BuiltInIndex; cutoff: str
         <span className="thresh-inline">
           <span>{variable} {comparison}</span>
           {e.mode === 'fixed' ? (
-            <span className="percentile-input">
-              <NumberCommit
-                key={`${it}-fixed-${s.units}`}
-                label={`${label} cutoff in ${unit}`}
-                value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 6))}
-                onCommit={(v) => setE({ fixed: { ...e.fixed, [it]: { value: v, unit } } })}
-              />{unit}
-            </span>
+            <NumberCommit
+              key={`${it}-fixed-${s.units}`}
+              label={`${label} cutoff in ${unit}`}
+              suffix={unit}
+              value={Number(tidy(thresholdDisplay(e.fixed[it], s.units), 6))}
+              onCommit={(v) => setE({ fixed: { ...e.fixed, [it]: { value: v, unit } } })}
+            />
           ) : (
-            <span className="percentile-input">
-              <NumberCommit
-                key={it}
-                label={`${label} percentile`}
-                value={s.thresholds[it]}
-                min={comparison === '>' ? 50 : 0.1}
-                max={comparison === '>' ? 99.9 : 50}
-                onCommit={(v) => setT({ [it]: v })}
-              />{ordinalSuffix(s.thresholds[it])}
-            </span>
+            <NumberCommit
+              key={it}
+              label={`${label} percentile`}
+              suffix={ordinalSuffix(s.thresholds[it])}
+              value={s.thresholds[it]}
+              min={comparison === '>' ? 50 : 0.1}
+              max={comparison === '>' ? 99.9 : 50}
+              onCommit={(v) => setT({ [it]: v })}
+            />
           )}
           {e.mode === 'percentile' && cutoff && <span className="muted">({cutoff})</span>}
         </span>

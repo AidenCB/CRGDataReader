@@ -1,6 +1,7 @@
 // Self-hosted IBM Plex. Each subset downloads only when the page uses one of its characters.
 // Sans: latin (° −), greek (τ), latin-ext (†), extra (₀ in SNHT T₀).
 import '@fontsource/ibm-plex-sans/latin-400.css';
+import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';
 import '@fontsource/ibm-plex-sans/latin-700.css';
 import '@fontsource/ibm-plex-sans/greek-400.css';
